@@ -80,4 +80,11 @@ class TextClipTest {
         java.util.function.ToIntFunction<String> sixEach = t -> t.length() * 6;   // 和 S 同一种假度量
         assertEquals(TextClip.fit(S, "hello world", 40), TextClip.fit(sixEach, "hello world", 40));
     }
+
+    @Test
+    void fitWithinReturnsEmptyForZeroOrNegativeWidth() {
+        assertEquals("", TextClip.fitWithin(S, "hello", 0));
+        assertEquals("", TextClip.fitWithin(S, "hello", -10));
+        assertEquals("abcd…", TextClip.fitWithin(S, "abcdefgh", 30));
+    }
 }

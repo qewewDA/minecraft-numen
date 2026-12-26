@@ -53,18 +53,19 @@ public final class WrappedText {
         int lastSpace = -1;
         int i = start;
         while (i < end) {
-            char ch = text.charAt(i);
-            int cw = width.applyAsInt(String.valueOf(ch));
+            int cp = Character.codePointAt(text, i);
+            int cc = Character.charCount(cp);
+            int cw = width.applyAsInt(text.subSequence(i, i + cc).toString());
             if (used + cw > maxWidth && i > lineStart) {
                 int cut;
-                if (ch == ' ') {
-                    cut = i + 1;              // 压线的空格随行吞掉(行尾空格无需显示宽度)
+                if (cp == ' ') {
+                    cut = i + cc;             // 压线的空格随行吞掉(行尾空格无需显示宽度)
                     i = cut;
                 } else if (lastSpace > lineStart) {
                     cut = lastSpace + 1;      // 回退到最近空格后断,词不劈两半
                     i = cut;
                 } else {
-                    cut = i;                  // 整行无空格(CJK/长词):逐字断
+                    cut = i;                  // 整行无空格(CJK/长词):按码点断,不劈代理对
                 }
                 out.add(new int[]{lineStart, cut});
                 lineStart = cut;
@@ -72,9 +73,9 @@ public final class WrappedText {
                 lastSpace = -1;
                 continue;                     // 回退过的字符从零重新累计宽度
             }
-            if (ch == ' ') lastSpace = i;
+            if (cp == ' ') lastSpace = i;
             used += cw;
-            i++;
+            i += cc;
         }
         out.add(new int[]{lineStart, end});
     }
@@ -134,10 +135,13 @@ public final class WrappedText {
         int[] span = lines.get(line);
         if (width == null) return span[1];
         int used = 0;
-        for (int i = span[0]; i < span[1]; i++) {
-            int cw = width.applyAsInt(String.valueOf(text.charAt(i)));
+        for (int i = span[0]; i < span[1]; ) {
+            int cp = Character.codePointAt(text, i);
+            int cc = Character.charCount(cp);
+            int cw = width.applyAsInt(text.subSequence(i, i + cc).toString());
             if (px < used + cw / 2) return i;
             used += cw;
+            i += cc;
         }
         return span[1];
     }

@@ -119,4 +119,57 @@ class PageStackTest {
         assertSame(persona, stack.top());
         assertFalse(stack.pop());
     }
+
+    @Test
+    void leavingPageCannotRegisterHitsWheelsOrHoverDuringTransition() {
+        List<String> clicks = new ArrayList<>();
+        List<Double> wheels = new ArrayList<>();
+        boolean[] leavingSawHover = {false};
+        Page oldPage = new Page() {
+            @Override public void render(Frame f, int x, int y, int w, int h) {
+                leavingSawHover[0] = f.over(x, y, w, h);
+                f.hit(x, y, w, h, () -> clicks.add("old"));
+                f.wheel(x, y, w, h, wheels::add);
+            }
+        };
+        Page newPage = new Page() {
+            @Override public void render(Frame f, int x, int y, int w, int h) {
+                // 新页不登记热区,验证退场页不会漏收点击或滚轮
+            }
+        };
+        stack.reset(oldPage);
+        stack.push(newPage);
+        frame.begin(new RecordingSurface(), PAL, 50, 50, 0);
+        stack.render(frame, 0, 0, 200, 100);
+        frame.begin(new RecordingSurface(), PAL, 50, 50, 100);
+        stack.render(frame, 0, 0, 200, 100);
+        assertFalse(leavingSawHover[0]);
+        assertFalse(frame.click(50, 50));
+        assertFalse(frame.scroll(50, 50, 1.0));
+        assertTrue(clicks.isEmpty());
+        assertTrue(wheels.isEmpty());
+
+        // POP 同样不让退场页(画在顶上的旧栈顶)抢点击
+        Page baseEmpty = (f, x, y, w, h) -> { };
+        Page popLeaving = new Page() {
+            @Override public void render(Frame f, int x, int y, int w, int h) {
+                leavingSawHover[0] = f.over(x, y, w, h);
+                f.hit(x, y, w, h, () -> clicks.add("pop-leaving"));
+                f.wheel(x, y, w, h, wheels::add);
+            }
+        };
+        stack.reset(baseEmpty);
+        stack.push(popLeaving);
+        frame.begin(new RecordingSurface(), PAL, 50, 50, 200);
+        stack.render(frame, 0, 0, 200, 100);
+        leavingSawHover[0] = false;
+        stack.pop();
+        frame.begin(new RecordingSurface(), PAL, 50, 50, 250);
+        stack.render(frame, 0, 0, 200, 100);
+        assertFalse(leavingSawHover[0]);
+        assertFalse(frame.click(50, 50));
+        assertFalse(frame.scroll(50, 50, 1.0));
+        assertTrue(clicks.isEmpty());
+        assertTrue(wheels.isEmpty());
+    }
 }

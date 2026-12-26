@@ -11,6 +11,7 @@ import dev.ftb.mods.ftbquests.quest.QuestObject;
 import dev.ftb.mods.ftbquests.quest.ServerQuestFile;
 import dev.ftb.mods.ftbquests.quest.TeamData;
 import dev.ftb.mods.ftbquests.quest.reward.Reward;
+import dev.ftb.mods.ftbteams.api.FTBTeamsAPI;
 import dev.ftb.mods.ftbteams.api.event.PlayerChangedTeamEvent;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -64,10 +65,14 @@ final class QuestWatch {
         if (!data.getFile().isServerSide()) {
             return EventResult.pass();
         }
+        ServerQuestFile file = ServerQuestFile.INSTANCE;
+        if (file == null) {
+            return EventResult.pass();
+        }
         QuestObject object = event.getObject();
         Completion completion = new Completion(object instanceof Chapter ? "chapter" : "quest",
                 object.getCodeString(), QuestNames.of(object), data.getName(),
-                ServerQuestFile.INSTANCE.getCurrentPlayer());
+                file.getCurrentPlayer());
         for (ServerPlayer member : event.getOnlineMembers()) {
             if (member instanceof NumenPlayer her) {
                 COMPLETED.computeIfAbsent(her.getUUID(), k -> new ArrayList<>()).add(completion);
@@ -122,7 +127,13 @@ final class QuestWatch {
 
     /** @return 领取时刻恰好是 {@code now} 这一毫秒、这次已经说过的奖励——下一刻的账从 now 开始,别再说一遍 */
     private static Set<Long> reportClaims(NumenPlayer her, Ledger ledger, long now) {
+        if (ServerQuestFile.INSTANCE == null || !FTBTeamsAPI.api().isManagerLoaded()) {
+            return Set.of();
+        }
         BaseQuestFile file = FTBQuestsAPI.api().getQuestFile(false);
+        if (file == null) {
+            return Set.of();
+        }
         Optional<TeamData> maybe = TeamProgress.of(file, her);
         if (maybe.isEmpty()) {
             return Set.of();

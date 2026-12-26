@@ -119,4 +119,23 @@ public final class SkinApi {
             throw new ApiError(ErrorKind.FAILED, ABSENT, null);
         }
     }
+
+    public record Find(@Doc("Model id, translated name or pack fragment.") String query,
+                       @Doc("Matches already seen.") @Omitted("0") Optional<Integer> offset) {}
+
+    public record Matches(List<Model> models, int total, Optional<Integer> next) {}
+
+    @Fn("Find installed maid models by name, pack or id. Returns at most 32 exact model ids and names per page.")
+    @Example("tlm.find_models('灵梦')")
+    @Example("tlm.find_models('灵梦', {offset=32})")
+    @Note("Read-only. Search ignores formatting and width differences. Use next as offset if present.")
+    @SeeAlso({"tlm.models", "tlm.wear_model"})
+    public static Matches findModels(ClientCall call, Find args) {
+        present();
+        int offset = args.offset().orElse(0);
+        if (offset < 0 || ModelNames.key(args.query()).isEmpty()) {
+            throw new ApiError(ErrorKind.BAD_ARGUMENT, "Give a visible search term and a nonnegative offset.", null);
+        }
+        return ModelNames.page(MaidCatalog.search(args.query()), offset);
+    }
 }

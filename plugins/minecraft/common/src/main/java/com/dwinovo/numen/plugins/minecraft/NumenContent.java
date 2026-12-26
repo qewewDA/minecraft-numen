@@ -146,12 +146,19 @@ public final class NumenContent {
         com.dwinovo.numen.api.NumenPlugins.register(Constants.PLUGIN, NEEDS_RESTART, numen -> {
             api = numen;
             numen.guide(NumenGuide.TEXT);
+            com.dwinovo.numen.plugins.minecraft.protect.HomeProtection.install(numen);
+            com.dwinovo.numen.plugins.minecraft.place.PlaceApi.install(numen);
             com.dwinovo.numen.plugins.minecraft.tools.perception.StatusApi.install(numen);
             com.dwinovo.numen.plugins.minecraft.tools.perception.ScanApi.install(numen);
             com.dwinovo.numen.plugins.minecraft.tools.locate.LocateApi.install(numen);
             com.dwinovo.numen.plugins.minecraft.tools.work.MoveApi.install(numen);
             com.dwinovo.numen.plugins.minecraft.tools.work.WorkApi.install(numen);
             com.dwinovo.numen.plugins.minecraft.tools.work.BuildApi.install(numen);
+            com.dwinovo.numen.plugins.minecraft.home.HomesteadApi.install(numen);
+            numen.api(com.dwinovo.numen.plugins.minecraft.home.OrderApi.class);
+            numen.api(com.dwinovo.numen.plugins.minecraft.home.RecoveryApi.class);
+            numen.api(com.dwinovo.numen.plugins.minecraft.home.ProjectSurvey.class);
+            com.dwinovo.numen.plugins.minecraft.home.OwnerActions.install();
             com.dwinovo.numen.plugins.minecraft.tools.shape.ShapeApi.install(numen);
             com.dwinovo.numen.plugins.minecraft.tools.work.FightApi.install(numen);
             com.dwinovo.numen.plugins.minecraft.tools.interact.UseApi.install(numen);

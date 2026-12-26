@@ -2,6 +2,7 @@ package com.dwinovo.numen.api.seat;
 
 import com.dwinovo.numen.api.agent.inbox.EventQueue;
 import com.dwinovo.numen.api.agent.inbox.EventTypes;
+import com.dwinovo.numen.api.agent.llm.PictureGate;
 import com.dwinovo.numen.api.agent.memory.NoteBook;
 import com.dwinovo.numen.api.records.StreamBook;
 import com.dwinovo.numen.api.scene.SceneReply;
@@ -238,12 +239,12 @@ final class SeatConnection {
 
     /** 客户端追加了几行:通知在收到它的线程上按顺序处理,行按这个顺序落盘。 */
     private void append(JsonObject params) {
-        UUID companion = seatedCompanion(params, "wrote rows of");
-        if (companion == null) {
+        Seat seat = seatedCompanion(params, "wrote rows of");
+        if (seat == null) {
             return;
         }
         try {
-            opened.get(companion).append(this, Params.uuid(params, "conversation"),
+            seat.append(this, Params.uuid(params, "conversation"),
                     ConversationOpened.objects(params.getAsJsonArray("rows")), consumed(params));
         } catch (RpcException | RuntimeException unreadable) {
             Constants.LOG.warn("[numen-seat] dropped an unreadable append from {}: {}", player, unreadable.toString());
@@ -251,12 +252,12 @@ final class SeatConnection {
     }
 
     private void startConversation(JsonObject params) {
-        UUID companion = seatedCompanion(params, "started a conversation of");
-        if (companion == null) {
+        Seat seat = seatedCompanion(params, "started a conversation of");
+        if (seat == null) {
             return;
         }
         try {
-            opened.get(companion).startConversation(this, Params.uuid(params, "conversation"), consumed(params));
+            seat.startConversation(this, Params.uuid(params, "conversation"), consumed(params));
         } catch (RpcException | RuntimeException unreadable) {
             Constants.LOG.warn("[numen-seat] dropped an unreadable conversation start from {}: {}", player, unreadable.toString());
         }
@@ -264,12 +265,12 @@ final class SeatConnection {
 
     /** 客户端说这几条队列条目没有伴随任何行就离开了队列。 */
     private void consume(JsonObject params) {
-        UUID companion = seatedCompanion(params, "consumed queue entries of");
-        if (companion == null) {
+        Seat seat = seatedCompanion(params, "consumed queue entries of");
+        if (seat == null) {
             return;
         }
         try {
-            opened.get(companion).consume(this, consumed(params));
+            seat.consume(this, consumed(params));
         } catch (RuntimeException unreadable) {
             Constants.LOG.warn("[numen-seat] dropped an unreadable queue consumption from {}: {}", player, unreadable.toString());
         }
@@ -277,12 +278,12 @@ final class SeatConnection {
 
     /** 客户端改了她的记忆:通知在收到它的线程上按顺序处理。 */
     private void memory(JsonObject params, String what, java.util.function.BiConsumer<Seat, JsonObject> change) {
-        UUID companion = seatedCompanion(params, what);
-        if (companion == null) {
+        Seat seat = seatedCompanion(params, what);
+        if (seat == null) {
             return;
         }
         try {
-            change.accept(opened.get(companion), params);
+            change.accept(seat, params);
         } catch (RuntimeException unreadable) {
             Constants.LOG.warn("[numen-seat] dropped an unreadable memory change from {}: {}", player, unreadable.toString());
         }
@@ -316,14 +317,39 @@ final class SeatConnection {
     /** 存一张图:太大答错误并说多大;编号已有、她没有当前会话是写库失败,和别的写失败一样答错误。 */
     private JsonElement putPicture(RpcPeer.Incoming in) throws Exception {
         Seat seat = seat(in);
+        String encoded = Params.text(in.params(), "data");
+        validateEncodedPictureSize(encoded);
         byte[] data;
         try {
-            data = java.util.Base64.getDecoder().decode(Params.text(in.params(), "data"));
+            data = java.util.Base64.getDecoder().decode(encoded);
         } catch (IllegalArgumentException notBase64) {
             throw new RpcException(RpcError.INVALID_PARAMS, "params.data must be base64");
         }
         seat.putPicture(this, Params.string(in.params(), "id"), Params.string(in.params(), "media"), data).get();
         return new JsonObject();
+    }
+
+    static void validateEncodedPictureSize(String encoded) throws RpcException {
+        long maxEncodedLen = ((long) PictureGate.MAX_BYTES + 2L) / 3L * 4L;
+        int len = encoded.length();
+        if (len > maxEncodedLen || (len & 3) != 0) {
+            throw new RpcException(RpcError.INVALID_PARAMS,
+                    "params.data exceeds max encoded picture length or is not padded base64");
+        }
+        if (len > 0) {
+            int padding = 0;
+            if (encoded.charAt(len - 1) == '=') {
+                padding++;
+                if (len >= 2 && encoded.charAt(len - 2) == '=') {
+                    padding++;
+                }
+            }
+            long decodedBytes = (len / 4L) * 3L - padding;
+            if (decodedBytes > PictureGate.MAX_BYTES) {
+                throw new RpcException(RpcError.INVALID_PARAMS,
+                        "params.data decodes to " + decodedBytes + " bytes, over the limit of " + PictureGate.MAX_BYTES);
+            }
+        }
     }
 
     /** 取一张图,她的主人能取,不要求坐着座位;不是她的就和没有一样,答空对象。 */
@@ -489,8 +515,9 @@ final class SeatConnection {
 
     /** 客户端报:一次 run 开始了。服务端主线程上,按报来的先后,告诉插件({@code RUN_STARTED})。 */
     private void runStarted(JsonObject params) {
-        UUID companion = seatedCompanion(params);
-        if (companion != null) {
+        Seat seat = seatedCompanion(params);
+        if (seat != null) {
+            UUID companion = seat.companion;
             long run = params.get("run").getAsLong();
             seats.world().main().execute(() -> com.dwinovo.numen.api.entity.CompanionEvents.fire(
                     com.dwinovo.numen.api.CompanionEvent.RUN_STARTED,
@@ -500,8 +527,9 @@ final class SeatConnection {
 
     /** 客户端报:一次 run 收了。同 {@link #runStarted}。 */
     private void runEnded(JsonObject params) {
-        UUID companion = seatedCompanion(params);
-        if (companion != null) {
+        Seat seat = seatedCompanion(params);
+        if (seat != null) {
+            UUID companion = seat.companion;
             long run = params.get("run").getAsLong();
             com.dwinovo.numen.api.CompanionEvent.Outcome outcome;
             try {
@@ -511,23 +539,24 @@ final class SeatConnection {
                 return;
             }
             String reason = params.has("reason") ? params.get("reason").getAsString() : "";
-            opened.get(companion).turnEnded();
+            seat.turnEnded();
             seats.world().main().execute(() -> com.dwinovo.numen.api.entity.CompanionEvents.fire(
                     com.dwinovo.numen.api.CompanionEvent.RUN_ENDED,
                     new com.dwinovo.numen.api.CompanionEvent.RunEnded(companion, run, outcome, reason)));
         }
     }
 
-    /** 通知里的那只同伴,如果这条连接坐着她的座位;不是就记一行、不理。 */
-    private UUID seatedCompanion(JsonObject params) {
+    /** 通知里的那只同伴的座位,如果这条连接坐着她的座位;不是就记一行、不理。 */
+    private Seat seatedCompanion(JsonObject params) {
         return seatedCompanion(params, "reported a run of");
     }
 
-    private UUID seatedCompanion(JsonObject params, String what) {
+    private Seat seatedCompanion(JsonObject params, String what) {
         try {
             UUID companion = UUID.fromString(params.get("companion").getAsString());
-            if (opened.containsKey(companion)) {
-                return companion;
+            Seat seat = opened.get(companion);
+            if (seat != null) {
+                return seat;
             }
             Constants.LOG.debug("[numen-seat] {} {} {}, whose seat it does not sit at", player, what, companion);
         } catch (RuntimeException unreadable) {

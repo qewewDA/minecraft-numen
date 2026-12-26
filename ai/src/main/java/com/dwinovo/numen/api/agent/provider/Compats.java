@@ -4,6 +4,7 @@ import com.dwinovo.numen.api.agent.catalog.Api;
 import com.dwinovo.numen.api.agent.catalog.ThinkingTable;
 import com.dwinovo.numen.api.agent.provider.ChatCompat.MaxTokensField;
 import com.dwinovo.numen.api.agent.provider.ChatCompat.ThinkingFormat;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import java.net.URI;
@@ -49,16 +50,19 @@ public final class Compats {
     }
 
     private static ChatCompat chat(String id, String modelId, String host, JsonObject o) {
-        boolean deepseek = id.equals("deepseek") || host.endsWith("deepseek.com");
+        boolean deepseek = id.equals("deepseek") || matchesDomain(host, "deepseek.com");
         // 这几家(智谱/Z.ai、Kimi、火山方舟)的思考开关同形:thinking.type
+        boolean moonshot = id.startsWith("moonshotai")
+                || matchesDomain(host, "moonshot.ai") || matchesDomain(host, "moonshot.cn");
         boolean typeSwitch = id.startsWith("zai") || id.startsWith("zhipuai")
                 || id.startsWith("moonshotai") || id.startsWith("volcengine")
-                || host.contains("api.z.ai") || host.contains("bigmodel.cn")
-                || host.contains("moonshot.") || host.contains("volces.com");
-        boolean moonshot = id.startsWith("moonshotai") || host.contains("moonshot.");
-        boolean openRouter = id.equals("openrouter") || host.contains("openrouter.ai");
+                || matchesDomain(host, "api.z.ai") || matchesDomain(host, "bigmodel.cn")
+                || moonshot || matchesDomain(host, "volces.com");
+        boolean openRouter = id.equals("openrouter") || matchesDomain(host, "openrouter.ai");
         boolean qwen = id.startsWith("alibaba") || id.startsWith("siliconflow")
-                || host.contains("dashscope") || host.contains("siliconflow");
+                || matchesDomain(host, "dashscope.aliyuncs.com")
+                || matchesDomain(host, "dashscope-intl.aliyuncs.com")
+                || matchesDomain(host, "siliconflow.cn") || matchesDomain(host, "siliconflow.com");
         boolean openAiOfficial = host.equals("api.openai.com");
 
         ThinkingFormat format = deepseek ? ThinkingFormat.DEEPSEEK
@@ -74,16 +78,28 @@ public final class Compats {
         // OpenRouter 转发给 Anthropic 型号时不自动缓存,要像本家一样显式放断点
         boolean anthropicCache = openRouter && modelId.startsWith("anthropic/");
 
+        String thinkingFormat = stringOverride(o, "thinking_format");
+        String maxTokensField = stringOverride(o, "max_tokens_field");
         return new ChatCompat(
-                o.has("thinking_format") ? ThinkingFormat.byId(o.get("thinking_format").getAsString()) : format,
-                o.has("max_tokens_field") ? MaxTokensField.byWire(o.get("max_tokens_field").getAsString()) : maxTokens,
+                thinkingFormat != null ? ThinkingFormat.byId(thinkingFormat) : format,
+                maxTokensField != null ? MaxTokensField.byWire(maxTokensField) : maxTokens,
                 flag(o, "replay_reasoning_content", replay),
                 flag(o, "stream_usage", true),
                 flag(o, "anthropic_cache_control", anthropicCache));
     }
 
+    private static boolean matchesDomain(String host, String domain) {
+        return host.equals(domain) || host.endsWith("." + domain);
+    }
+
+    private static String stringOverride(JsonObject o, String key) {
+        JsonElement el = o.get(key);
+        return el != null && el.isJsonPrimitive() ? el.getAsString() : null;
+    }
+
     private static boolean flag(JsonObject o, String key, boolean fallback) {
-        return o.has(key) ? o.get(key).getAsBoolean() : fallback;
+        JsonElement el = o.get(key);
+        return el != null && el.isJsonPrimitive() ? el.getAsBoolean() : fallback;
     }
 
     private static String hostOf(String baseUrl) {

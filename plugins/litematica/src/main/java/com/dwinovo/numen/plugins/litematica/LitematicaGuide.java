@@ -16,6 +16,7 @@ final class LitematicaGuide {
             ## How it fits together
             - `litematica.placements()` shows the projections your owner has loaded, which one is selected and the layer display they set.
             - `litematica.placement_cells(layers)` returns the cells of one projection on the layers you name, in world coordinates, as cells you can pass straight to `minecraft.build` or compare with `minecraft.build_diff`. A call returns a limited number of cells, so for a large build ask a few layers at a time.
+            - For wide layers, use litematica.placement_box(first, second) in world coordinates. Read up to 4096 non-air cells, inspect the diff, then save a separate approved minecraft.plan_build per section. Omit upper halves and bed heads when saving plans.
             - `litematica.preview_placement(cells, name)` shows a design of yours to your owner as a projection, at the cells' own coordinates, without touching the world.
             - Everything here runs on your owner's client and reads their Litematica as it is at that moment, so it exists only for an owner whose client has the mod.
 

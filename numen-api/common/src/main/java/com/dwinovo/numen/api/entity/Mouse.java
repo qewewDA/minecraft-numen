@@ -14,6 +14,7 @@ import com.dwinovo.numen.api.permission.Verdict;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
@@ -22,6 +23,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
@@ -179,6 +181,8 @@ public class Mouse {
     private int sequence;
     /** 正在挖的那一格;没在挖为 null。 */
     private BlockPos destroying;
+    /** 正在挖的那一格所在的维度;没在挖为 null。 */
+    private ResourceKey<Level> destroyingLevel;
     /** 开挖时手上那一叠本身(不是副本)。 */
     private ItemStack destroyingItem = ItemStack.EMPTY;
     private float progress;
@@ -264,8 +268,17 @@ public class Mouse {
      * 够不着({@link #reaches(BlockPos)})这一下不按({@link Strike.Missed})。
      */
     public Strike dig(BlockPos target) {
+        return dig(target, Action.DigPurpose.TARGET);
+    }
+
+    /** 与这一格定价时带上相同的挖掘用途。保护区、手里的工具和命中的方块都可能在按住期间变化。 */
+    public Strike dig(BlockPos target, Action.DigPurpose purpose) {
         ServerLevel level = body.serverLevel();
-        if (stopped != null && level.getBlockState(stopped) != stoppedState) {
+        if (destroyingLevel != null && !destroyingLevel.equals(level.dimension())) {
+            // 跨维度了:旧维度的挖掘坐标、STOP 状态在当前维度里没有意义
+            forget();
+        }
+        if (stopped != null && level.hasChunkAt(stopped) && level.getBlockState(stopped) != stoppedState) {
             // 送过 STOP 的那一格没了:挖掉了
             BlockPos pos = stopped;
             BlockState before = stoppedState;
@@ -278,15 +291,13 @@ public class Mouse {
         }
         BlockHitResult hit = aim(target, null);
         BlockPos pos = hit.getBlockPos();
-        if (!pos.equals(pressing())) {
-            Refusal refusal = firstRefusal(intents(hit, true));
-            if (refusal != null) {
-                release();
-                return new Strike.Refused(pos, refusal);
-            }
+        BlockState state = level.getBlockState(pos);
+        Refusal refusal = refusal(Action.breakBlock(pos, state, purpose));
+        if (refusal != null) {
+            release();
+            return new Strike.Refused(pos, refusal);
         }
         Direction face = hit.getDirection();
-        BlockState state = level.getBlockState(pos);
         if (body.gameMode.isCreative()) {
             body.swing(InteractionHand.MAIN_HAND);
             send(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, pos, face);
@@ -325,6 +336,7 @@ public class Mouse {
     /** 这一格挖完了(挖掉了或没让挖):不再按在它上面。 */
     private void forget() {
         destroying = null;
+        destroyingLevel = null;
         progress = 0;
         stopped = null;
         stoppedState = null;
@@ -340,6 +352,7 @@ public class Mouse {
             return landed(level, pos, state);
         }
         destroying = pos;
+        destroyingLevel = level.dimension();
         destroyingItem = body.getMainHandItem();
         progress = 0;
         return Strike.SWINGING;
@@ -357,6 +370,10 @@ public class Mouse {
      * 已不在"破坏中",松手不再送。
      */
     public void release() {
+        if (destroyingLevel != null && !destroyingLevel.equals(body.serverLevel().dimension())) {
+            forget();
+            return;
+        }
         if (destroying != null && stopped == null) {
             send(ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK, destroying, Direction.DOWN);
             body.resetAttackStrengthTicker();

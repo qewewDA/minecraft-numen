@@ -25,10 +25,131 @@ import java.util.Optional;
 /**
  * 她派出去的东西——身体上那件活({@link TaskDispatch#setTask})、在服务端跑着的程序({@link ServerPrograms})和挂着的表({@link Timers})。
  *
- * <p>三个函数都当场返回、不占身体:{@code status} 查、{@code stop} 撤、{@code timer} 定。两条道共用这一组:"我有什么在跑""停掉它"
+ * <p>这些函数都当场返回、不占身体:{@code status} 查、{@code stop} 撤、{@code timer} 定。两条道共用这一组:"我有什么在跑""停掉它"
  * 各只有一个问法,模型不必记哪一种去哪问。
  */
 public final class TaskApi {
+
+    public record CrewFilter(@Doc("An owner-chosen role: miner, builder, farmer, porter, crafter or guard.")
+                             @Omitted("show every role") Optional<String> role) {}
+
+    public record CrewMember(@Doc("Companion id, stable across renames.") String worker,
+                         @Doc("Current in-game name.") String name, @Doc("Is this you?") boolean self,
+                         @Doc("All roles from owner schedules, even when off shift.") List<String> roles,
+                         @Doc("Roles matching time and weather right now, empty near danger.") List<String> onShift,
+                         @Doc("Whether free and safe at this instant. The calling program itself is ignored.")
+                         boolean ready, @Doc("Ready or the first reason to wait.") String reason) {}
+
+    @Fn("Find teammates by their owner's scheduled roles and check who is available for a short shared job.")
+    @Example("numen.crew()")
+    @Example("numen.crew({role = \"builder\"})")
+    @Note("Single-player, loaded companions of the same owner and dimension only. The result never includes the schedule text.")
+    @Note("An owner may put [idle:day,clear,builder] at the start of a schedule to define a role and shift. "
+            + "Roles are preferences, never permissions. Ask before starting new work. If unsafe, suggest waiting or taking shelter.")
+    @SeeAlso({"numen.duties", "numen.claim_duty"})
+    public static List<CrewMember> crew(ServerCall call, CrewFilter args) {
+        var her = call.her();
+        var server = localWorld(her);
+        String role = args.role().orElse("");
+        if (!role.isEmpty() && !DailyRoutine.ROLES.contains(role)) {
+            throw new ApiError(ErrorKind.BAD_ARGUMENT, "Unknown role. Use miner, builder, farmer, porter, crafter or guard.", null);
+        }
+        var timers = Timers.of(server);
+        long now = server.overworld().getGameTime();
+        var result = new java.util.ArrayList<CrewMember>();
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (!(player instanceof NumenPlayer body) || body.level() != her.level()
+                    || !her.getOwnerUuid().equals(body.getOwnerUuid())) continue;
+            var id = body.getUUID();
+            var schedules = timers.schedules(id);
+            var roles = DailyRoutine.roles(schedules, null, false);
+            if (!role.isEmpty() && !roles.contains(role)) continue;
+            var scene = DailyRoutine.observe(body);
+            var available = DailyRoutine.roles(schedules, scene, true);
+            boolean self = body == her;
+            boolean onShift = role.isEmpty() ? roles.isEmpty() || !available.isEmpty() : available.contains(role);
+            String reason = !Timers.rested(body) ? "busy or unwell"
+                    : scene.unsafe() ? "danger"
+                    : ServerPrograms.view(id).size() > (self ? 1 : 0) ? "running a program"
+                    : timers.duties.occupied(id, now) ? "already claimed a duty"
+                    : !onShift ? "off shift"
+                    : "ready";
+            result.add(new CrewMember(id.toString(), body.getGameProfile().getName(), self, roles, available,
+                    reason.equals("ready"), reason));
+        }
+        result.sort(java.util.Comparator.comparing(CrewMember::ready).reversed().thenComparing(CrewMember::worker));
+        return List.copyOf(result);
+    }
+
+    public record Work(@Doc("Exact shared key agreed with your owner and teammates. Include the site and batch.")
+                       String work) {}
+
+    public record Duty(@Doc("Whether this lease belongs to you.") boolean mine,
+                       @Doc("Companion id, stable across renames.") String worker,
+                       String work, long remainingTicks) {}
+
+    private static MinecraftServer localWorld(NumenPlayer her) {
+        var server = her.getServer();
+        if (server == null || !server.isSingleplayer() || her.getOwnerUuid() == null
+                || server.getSingleplayerProfile() == null
+                || !her.getOwnerUuid().equals(server.getSingleplayerProfile().getId())) {
+            throw new ApiError(ErrorKind.FAILED, "Requires a companion of the single-player world owner.", null);
+        }
+        return server;
+    }
+
+    private static String workName(Work args) {
+        try {
+            return DutyBoard.key(args.work());
+        } catch (IllegalArgumentException invalid) {
+            throw new ApiError(ErrorKind.BAD_ARGUMENT, invalid.getMessage(), null);
+        }
+    }
+
+    private static Duty dutyOf(DutyBoard.Ticket entry, NumenPlayer her, long now) {
+        return new Duty(entry.worker().equals(her.getUUID()), entry.worker().toString(), entry.work(),
+                entry.expires() - now);
+    }
+
+    @Fn("List the short-lived work leases of this owner's companions in this dimension.")
+    @Example("numen.duties()")
+    @Note("Single-player. A lease coordinates volunteers. It grants no permission, controls no body and proves no result.")
+    public static List<Duty> duties(ServerCall call) {
+        var her = call.her();
+        var server = localWorld(her);
+        long now = server.overworld().getGameTime();
+        return Timers.of(server).duties.active(her.getOwnerUuid(), her.level().dimension().location().toString(), now)
+                .stream().map(t -> dutyOf(t, her, now)).toList();
+    }
+
+    @Fn("Claim one agreed job for yourself or renew your lease. Check mine before working.")
+    @Example("numen.claim_duty(\"east-gate north wall batch 1\")")
+    @Note("Use the exact same key as your teammates. If mine=false, another companion holds it. Do not duplicate their work.")
+    @Note("Expires after 1200 world ticks or on world exit. Recheck the site if expired or interrupted. Renew between short steps.")
+    @SeeAlso({"numen.duties", "numen.release_duty"})
+    public static Duty claimDuty(ServerCall call, Work args) {
+        var her = call.her();
+        var server = localWorld(her);
+        long now = server.overworld().getGameTime();
+        if (!her.isAlive()) throw new ApiError(ErrorKind.FAILED, "Cannot claim a duty while dead.", null);
+        var board = Timers.of(server).duties;
+        try {
+            return dutyOf(board.claim(her.getOwnerUuid(), her.getUUID(),
+                    her.level().dimension().location().toString(), workName(args), now), her, now);
+        } catch (IllegalStateException busy) {
+            throw new ApiError(ErrorKind.FAILED, busy.getMessage(), Call.of("numen.duties"));
+        }
+    }
+
+    @Fn("Release your own exact work lease in this dimension. Does not stop active work.")
+    @Example("numen.release_duty(\"east-gate north wall batch 1\")")
+    @Note("Stop the work first. Release after checking the result or before handing it off.")
+    public static boolean releaseDuty(ServerCall call, Work args) {
+        var her = call.her();
+        var server = localWorld(her);
+        return Timers.of(server).duties.release(her.getOwnerUuid(), her.getUUID(),
+                her.level().dimension().location().toString(), workName(args), server.overworld().getGameTime());
+    }
 
     private static final int MAX_REASON_LENGTH = 200;
     /** 不写 {@code after} 时一分钟后提醒:够一炉东西烧上几件、庄稼长一截,又不至于把要看的事搁太久。 */

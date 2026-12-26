@@ -3,6 +3,7 @@ package com.dwinovo.numen.api.agent.loop;
 import com.dwinovo.numen.api.agent.inbox.EventQueue;
 import com.dwinovo.numen.api.agent.inbox.EventTypes;
 import com.dwinovo.numen.api.agent.llm.ConvoState;
+import com.dwinovo.numen.api.agent.llm.PictureRef;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -53,5 +54,26 @@ class SpeakerRowsTest extends LoopHarness {
 
         assertEquals(1, users().size());
         assertEquals(null, users().get(0).from());
+    }
+
+    @Test
+    void emptyRenderedFirstSpeakerDoesNotShiftSpeakerPictureOrPreamble() {
+        String silentType = "test_silent_speaker_rows";
+        EventTypes.register(new EventTypes.Type(silentType,
+                s -> null, s -> s, false, false, EventTypes.Delivery.STEER, false));
+        host.preamble = "<memory>notes</memory>";
+        host.external = true;
+        PictureRef alexPic = new PictureRef("alex-pic", "image/png");
+        EventQueue.Entry silent = new EventQueue.Entry(silentType, "hidden", 1, false, null, 0L,
+                "player@000001 (Steve)", List.of(new PictureRef("steve-pic", "image/png")));
+        EventQueue.Entry alex = EventQueue.said("看图", 0L, "player@000002 (Alex)", null, 2, List.of(alexPic));
+        loop.produce(List.of(silent, alex));
+        host.external = false;
+        loop.tick();
+
+        List<ConvoState.Msg.User> users = users();
+        assertEquals(1, users.size());
+        assertEquals(new ConvoState.Msg.User("<memory>notes</memory>\n" + alex.text(), false,
+                "player@000002", List.of(alexPic)), users.get(0));
     }
 }

@@ -62,4 +62,29 @@ class UplinkLaneTest {
         assertTrue(next.await(10, TimeUnit.SECONDS));
         assertEquals(List.of(0, 0), indexes(sent), "the second fragment of the old connection never went out");
     }
+
+    @Test
+    void resetWakesWaitingWorkerImmediatelyAndDropsStaleFragment() throws Exception {
+        List<NumenPayload> sent = new CopyOnWriteArrayList<>();
+        CountDownLatch first = new CountDownLatch(1);
+        CountDownLatch next = new CountDownLatch(1);
+        // 桶每秒只回 1 字节:第二片若不靠 reset 叫醒,会睡上 100 秒
+        UplinkLane lane = new UplinkLane(new TokenBucket(100, 1, System::nanoTime), packet -> {
+            sent.add(packet);
+            first.countDown();
+            if (packet instanceof FragmentPayload f && f.message() == 2) {
+                next.countDown();
+            }
+        });
+
+        lane.submit(List.of(fragment(0, 100), fragment(1, 100)));
+        assertTrue(first.await(5, TimeUnit.SECONDS));
+        long start = System.nanoTime();
+        lane.reset();
+        lane.submit(List.of(new FragmentPayload(FragmentPayload.TO_SERVER_ID, 2, 0, 1, Optional.empty(), new byte[10])));
+
+        assertTrue(next.await(2, TimeUnit.SECONDS), "reset must wake the waiting uplink thread immediately");
+        assertTrue(System.nanoTime() - start < 2_000_000_000L);
+        assertEquals(List.of(0, 0), indexes(sent), "the stale fragment must be dropped after reset");
+    }
 }

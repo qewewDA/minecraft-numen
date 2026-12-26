@@ -48,6 +48,9 @@ public final class ChatCommands {
         register(new MemoryCommand());
         register(new ClearCommand());
         register(new GoalCommand());
+        register(new JobsCommand());
+        register(new LocalCommand());
+        register(new PartnerCommand());
         register(new SkillsCommand());
         register(new UsageCommand());
     }

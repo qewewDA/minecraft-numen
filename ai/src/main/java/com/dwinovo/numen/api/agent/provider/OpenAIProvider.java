@@ -8,7 +8,9 @@ import com.google.gson.JsonObject;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Chat Completions 线协议(POST /v1/chat/completions)的实现,OpenAI 官方与绝大多数
@@ -144,7 +146,8 @@ public final class OpenAIProvider implements LlmProvider {
         List<JsonObject> out = new ArrayList<>(messages.size());
         for (JsonObject m : messages) {
             JsonObject previous = out.isEmpty() ? null : out.get(out.size() - 1);
-            if (previous != null && isUser(previous) && previous.get("content").isJsonArray() && isUser(m)) {
+            JsonElement prevContent = previous != null ? previous.get("content") : null;
+            if (previous != null && isUser(previous) && prevContent != null && prevContent.isJsonArray() && isUser(m)) {
                 JsonArray parts = userParts(previous);
                 parts.addAll(userParts(m));
                 JsonObject merged = new JsonObject();
@@ -159,18 +162,19 @@ public final class OpenAIProvider implements LlmProvider {
     }
 
     private static boolean isUser(JsonObject m) {
-        return "user".equals(m.get("role").getAsString());
+        JsonElement role = m.get("role");
+        return role != null && role.isJsonPrimitive() && "user".equals(role.getAsString());
     }
 
     /** user 消息的内容写成部件数组:字符串内容是一个 text 部件。返回的数组是新的。 */
     private static JsonArray userParts(JsonObject m) {
         JsonElement content = m.get("content");
-        if (content.isJsonArray()) {
+        if (content != null && content.isJsonArray()) {
             return content.getAsJsonArray().deepCopy();
         }
         JsonObject text = new JsonObject();
         text.addProperty("type", "text");
-        text.addProperty("text", content.getAsString());
+        text.addProperty("text", stringOrEmpty(content));
         JsonArray parts = new JsonArray();
         parts.add(text);
         return parts;
@@ -275,7 +279,7 @@ public final class OpenAIProvider implements LlmProvider {
 
     /** Pull {@code choices[0].message} out of the response body. */
     private JsonObject extractMessage(JsonObject body) {
-        if (!body.has("choices")) {
+        if (!body.has("choices") || !body.get("choices").isJsonArray()) {
             throw new IllegalArgumentException("response has no 'choices' field: " + body);
         }
         JsonArray choices = body.getAsJsonArray("choices");
@@ -283,7 +287,8 @@ public final class OpenAIProvider implements LlmProvider {
             throw new IllegalArgumentException("response 'choices' is empty: " + body);
         }
         JsonElement first = choices.get(0);
-        if (!first.isJsonObject() || !first.getAsJsonObject().has("message")) {
+        if (!first.isJsonObject() || !first.getAsJsonObject().has("message")
+                || !first.getAsJsonObject().get("message").isJsonObject()) {
             throw new IllegalArgumentException("response choices[0] has no 'message': " + body);
         }
         return first.getAsJsonObject().getAsJsonObject("message");
@@ -354,7 +359,7 @@ public final class OpenAIProvider implements LlmProvider {
             acc.failure = reply != null ? reply : chunk.get("error").toString();
             return;
         }
-        if (!chunk.has("choices")) return;
+        if (!chunk.has("choices") || !chunk.get("choices").isJsonArray()) return;
         JsonArray choices = chunk.getAsJsonArray("choices");
         if (choices.isEmpty()) return;
         JsonElement first = choices.get(0);
@@ -367,7 +372,7 @@ public final class OpenAIProvider implements LlmProvider {
         }
 
         // finish_reason 是本协议的收尾;正常收尾之外的取值(content_filter、network_error、没见过的)算流失败
-        if (choice.has("finish_reason") && !choice.get("finish_reason").isJsonNull()) {
+        if (choice.has("finish_reason") && choice.get("finish_reason").isJsonPrimitive()) {
             String finish = choice.get("finish_reason").getAsString();
             acc.finishReason = finish;
             acc.ended = true;
@@ -435,7 +440,7 @@ public final class OpenAIProvider implements LlmProvider {
             java.util.Set.of("stop", "end", "length", "tool_calls", "function_call");
 
     /** 思考方言字段,按优先序;首个非空者在流内锁定(有的后端双字段同文,防重复计入)。 */
-    private static final List<String> REASONING_FIELDS =
+    public static final List<String> REASONING_FIELDS =
             List.of("reasoning_content", "reasoning", "reasoning_text");
 
     /** 从 delta 抽思考增量;负责字段锁定语义。无思考返回 null。 */
@@ -460,8 +465,7 @@ public final class OpenAIProvider implements LlmProvider {
     }
 
     private static void accumulateToolCallDelta(JsonObject tc, StreamAccumulator acc) {
-        int index = tc.has("index") && tc.get("index").isJsonPrimitive()
-                ? tc.get("index").getAsInt() : 0;
+        int index = ProviderJson.intField(tc, "index");
         StreamAccumulator.ToolCallBuilder b = acc.toolCallAt(index);
 
         if (tc.has("id") && tc.get("id").isJsonPrimitive() && b.id == null) {
@@ -484,11 +488,14 @@ public final class OpenAIProvider implements LlmProvider {
         acc.requireEnded();
         acc.endContent();
         List<LlmToolCall> calls = new ArrayList<>(acc.toolCalls.size());
-        for (StreamAccumulator.ToolCallBuilder b : acc.toolCalls.values()) {
-            if (b.id == null && b.name == null && b.arguments.length() == 0) continue;
+        List<Map.Entry<Integer, StreamAccumulator.ToolCallBuilder>> ordered =
+                new ArrayList<>(acc.toolCalls.entrySet());
+        ordered.sort(Comparator.comparingInt(Map.Entry::getKey));
+        for (var entry : ordered) {
+            StreamAccumulator.ToolCallBuilder b = entry.getValue();
+            if (b.name == null || b.name.isBlank()) continue;
             String id = b.id == null ? "" : b.id;
-            String name = b.name == null ? "" : b.name;
-            calls.add(new LlmToolCall(id, name, b.arguments.toString(), b.extras));
+            calls.add(new LlmToolCall(id, b.name, b.arguments.toString(), b.extras));
         }
 
         JsonObject extras = new JsonObject();

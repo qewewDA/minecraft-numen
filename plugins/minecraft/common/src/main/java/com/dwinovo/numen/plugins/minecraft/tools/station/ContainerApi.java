@@ -47,10 +47,12 @@ public final class ContainerApi {
             + "the full one), pass that kind's entry of minecraft.items() as item.")
     @Note("Returns how many went in; fewer than asked when it ran out of room. None at all fails: no_material when you "
             + "carry none, failed when there is no room.")
-    @Note("What it holds is read with minecraft.block, without opening it.")
+    @Note("What it holds is read with minecraft.block, without opening it. When a furnace or brewing stand has "
+            + "input after this put, a free timer reminds you to check it; this does not mean it is finished.")
     @SeeAlso({"minecraft.take", "minecraft.block"})
     public static Pending<Integer> put(ServerCall call, Put args) {
-        Move put = Move.put(args.item().in(call.her().getInventory(), call.her().level().registryAccess()), args.count().orElse(null), null, null);
+        Integer count = Stations.count("count", args.count());
+        Move put = Move.put(args.item().in(call.her().getInventory(), call.her().level().registryAccess()), count, null, null);
         return Stations.at(call, args.target(), null, KIND, List.of(put), () -> put.moved().count());
     }
 
@@ -71,7 +73,8 @@ public final class ContainerApi {
             + "owner's; the call waits for the answer. Once it is open, taking out is not asked again.")
     @SeeAlso({"minecraft.put", "minecraft.block"})
     public static Pending<Integer> take(ServerCall call, Take args) {
-        Move take = Move.take(args.item(), args.count().orElse(null), null, null, false);
+        Integer count = Stations.count("count", args.count());
+        Move take = Move.take(args.item(), count, null, null, false);
         return Stations.at(call, args.target(), null, KIND, List.of(take), () -> take.moved().count());
     }
 }

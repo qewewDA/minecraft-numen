@@ -120,23 +120,24 @@ public final class PageStack {
         f.pushClip(x, y, w, h);
         switch (move) {
             case PUSH -> {
-                moved(f, leaving, x, y, w, h, -BACK_SHIFT * w * k, 1f, 1f - k);
-                moved(f, top, x, y, w, h, w * (1f - k), 1f, 1f);
+                moved(f, leaving, x, y, w, h, -BACK_SHIFT * w * k, 1f, 1f - k, true);
+                moved(f, top, x, y, w, h, w * (1f - k), 1f, 1f, false);
             }
             case POP -> {
-                moved(f, top, x, y, w, h, -BACK_SHIFT * w * (1f - k), 1f, k);
-                moved(f, leaving, x, y, w, h, w * k, 1f, 1f);
+                moved(f, top, x, y, w, h, -BACK_SHIFT * w * (1f - k), 1f, k, false);
+                moved(f, leaving, x, y, w, h, w * k, 1f, 1f, true);
             }
             default -> {
-                moved(f, leaving, x, y, w, h, 0f, 1f, 1f - k);
-                moved(f, top, x, y, w, h, 0f, SWAP_FROM + (1f - SWAP_FROM) * k, k);
+                moved(f, leaving, x, y, w, h, 0f, 1f, 1f - k, true);
+                moved(f, top, x, y, w, h, 0f, SWAP_FROM + (1f - SWAP_FROM) * k, k, false);
             }
         }
         f.popClip();
     }
 
-    /** 把一页挪 {@code dx}、绕它的中心缩到 {@code scale}、整体淡到 {@code alpha} 再画。 */
-    private static void moved(Frame f, Page page, int x, int y, int w, int h, float dx, float scale, float alpha) {
+    /** 把一页挪 {@code dx}、绕它的中心缩到 {@code scale}、整体淡到 {@code alpha} 再画;退场页置 inert,不登记交互热区。 */
+    private static void moved(Frame f, Page page, int x, int y, int w, int h, float dx, float scale, float alpha,
+                              boolean inert) {
         if (alpha <= 0.01f) {
             return;
         }
@@ -150,9 +151,18 @@ public final class PageStack {
             s.translate(-cx, -cy);
         }
         s.pushAlpha(alpha);
-        page.render(f, x, y, w, h);
-        s.popAlpha();
-        s.popPose();
+        if (inert) {
+            f.pushInert();
+        }
+        try {
+            page.render(f, x, y, w, h);
+        } finally {
+            if (inert) {
+                f.popInert();
+            }
+            s.popAlpha();
+            s.popPose();
+        }
     }
 
     // ---- 事件:只给栈顶那一页 ----

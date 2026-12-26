@@ -7,9 +7,11 @@ import com.dwinovo.numen.api.sdk.Codec;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.server.MinecraftServer;
 
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -209,6 +211,13 @@ public interface NumenApi {
      * 自己 {@code createDirectories}。
      */
     Path configDir();
+
+    /**
+     * 服务端:当前世界的身份标识(新世界首次加载名册时生成)。名册未加载或 {@code server} 为空时返回 {@link Optional#empty()}。
+     */
+    default Optional<String> worldId(MinecraftServer server) {
+        return Optional.empty();
+    }
 
     /**
      * 服务端:声明一项<b>每只同伴各自</b>的设置,主人在她的设置里单选一个选项。给"这件事她的身体怎么办"这类主人才定得了的事用:

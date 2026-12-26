@@ -32,6 +32,7 @@ public final class InlineAlert extends Widget {
     private Severity severity;
     private String message;
     private List<String> lines;
+    private int linesW = -1;
     private int pillW;
     private long shownAtMs = -1;
     /** ≤0 = 驻留;>0 = 显示这么久后自动淡出。 */
@@ -47,12 +48,14 @@ public final class InlineAlert extends Widget {
         this.message = message == null ? "" : message;
         this.autoDismissMs = autoDismissMs;
         this.lines = null;
+        this.linesW = -1;
         this.shownAtMs = -1;
     }
 
     public void clear() {
         this.message = null;
         this.lines = null;
+        this.linesW = -1;
     }
 
     public boolean isShowing() { return message != null; }
@@ -60,12 +63,14 @@ public final class InlineAlert extends Widget {
     @Override
     public void render(IDrawSurface s, NumenTheme.Colors c, int mouseX, int mouseY, long nowMs) {
         if (message == null) return;
-        if (lines == null) {
-            lines = TextWrap.wrap(message, w - NumenStyle.PAD * 4, s::textWidth, 2);
+        int wrapW = Math.max(0, w - NumenStyle.PAD * 4);
+        if (lines == null || linesW != wrapW) {
+            linesW = wrapW;
+            lines = TextWrap.wrap(message, wrapW, s::textWidth, 2);
             int textW = 0;
             for (String line : lines) textW = Math.max(textW, s.textWidth(line));
             pillW = textW + NumenStyle.PAD * 2;
-            shownAtMs = nowMs;
+            if (shownAtMs < 0) shownAtMs = nowMs;
         }
         long elapsed = nowMs - shownAtMs;
 

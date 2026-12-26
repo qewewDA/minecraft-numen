@@ -131,6 +131,11 @@ public sealed interface ScriptType {
      * @param classes 按名字找类;找不到的类造成空表
      */
     static Object sample(ScriptType type, java.util.function.Function<String, Class> classes) {
+        return sample(type, classes, new java.util.HashSet<>());
+    }
+
+    private static Object sample(ScriptType type, java.util.function.Function<String, Class> classes,
+                                 java.util.Set<String> visiting) {
         if (type instanceof Simple s) {
             return switch (s.name()) {
                 case "integer" -> 0L;
@@ -142,31 +147,38 @@ public sealed interface ScriptType {
             };
         } else if (type instanceof Named n) {
             Class c = classes.apply(n.name());
-            if (c != null && c.items() != null) {
-                Object item = sample(c.items(), classes);
-                return item == null ? java.util.List.of() : java.util.List.of(item);
+            if (!visiting.add(n.name())) {
+                return c != null && c.items() != null ? java.util.List.of() : new java.util.LinkedHashMap<String, Object>();
             }
-            java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
-            if (c != null) {
-                if (c.parent() != null && sample(new Named(c.parent()), classes) instanceof java.util.Map<?, ?> up) {
-                    up.forEach((k, v) -> out.put(String.valueOf(k), v));
+            try {
+                if (c != null && c.items() != null) {
+                    Object item = sample(c.items(), classes, visiting);
+                    return item == null ? java.util.List.of() : java.util.List.of(item);
                 }
-                c.fields().forEach(f -> out.put(f.name(), sample(f.type(), classes)));
+                java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+                if (c != null) {
+                    if (c.parent() != null && sample(new Named(c.parent()), classes, visiting) instanceof java.util.Map<?, ?> up) {
+                        up.forEach((k, v) -> out.put(String.valueOf(k), v));
+                    }
+                    c.fields().forEach(f -> out.put(f.name(), sample(f.type(), classes, visiting)));
+                }
+                return out;
+            } finally {
+                visiting.remove(n.name());
             }
-            return out;
         } else if (type instanceof ListOf l) {
-            Object item = sample(l.item(), classes);
+            Object item = sample(l.item(), classes, visiting);
             return item == null ? java.util.List.of() : java.util.List.of(item);
         } else if (type instanceof MapOf m) {
             return new java.util.LinkedHashMap<String, Object>();
         } else if (type instanceof Union u) {
-            return sample(u.options().get(0), classes);
+            return u.options().isEmpty() ? null : sample(u.options().get(0), classes, visiting);
         } else if (type instanceof Choice c) {
-            return c.values().get(0);
+            return c.values().isEmpty() ? "" : c.values().get(0);
         } else {
             Table t = (Table) type;
             java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
-            t.fields().forEach(f -> out.put(f.name(), sample(f.type(), classes)));
+            t.fields().forEach(f -> out.put(f.name(), sample(f.type(), classes, visiting)));
             return out;
         }
     }

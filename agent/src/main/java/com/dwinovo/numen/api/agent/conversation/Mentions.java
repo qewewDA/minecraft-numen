@@ -67,7 +67,22 @@ public final class Mentions {
             return List.of();
         }
         String haystack = text.toLowerCase(Locale.ROOT);
-        boolean[] eaten = new boolean[haystack.length()];
+        int hayLen = haystack.length();
+        // toLowerCase(Locale.ROOT) 可能改变字符串长度(例如土耳其语 İ 展开成 2 个 char),这里记录每个匹配字符在原文中的区间
+        int[] origStart = new int[hayLen];
+        int[] origEnd = new int[hayLen];
+        int hayPos = 0;
+        for (int origPos = 0; origPos < text.length() && hayPos < hayLen; ) {
+            int step = Character.charCount(text.codePointAt(origPos));
+            int foldedLen = text.substring(origPos, origPos + step).toLowerCase(Locale.ROOT).length();
+            for (int k = 0; k < foldedLen && hayPos < hayLen; k++) {
+                origStart[hayPos] = origPos;
+                origEnd[hayPos] = origPos + step;
+                hayPos++;
+            }
+            origPos += step;
+        }
+        boolean[] eaten = new boolean[hayPos];
 
         // 先按名字归拢:两只同伴同名时,喊那个名字就是把她们都喊上——总比按成员顺序
         // 任选一只好,那个"第一只"完全是任意的。
@@ -95,13 +110,20 @@ public final class Mentions {
                 }
                 from = at + 1;
                 int end = at + needle.length();
-                if (chewed(eaten, at, end) || glued(haystack, end)) {
+                if (end > hayPos) {
+                    break;
+                }
+                int spanStart = origStart[at];
+                int spanEnd = origEnd[end - 1];
+                boolean splitsChar = (at > 0 && origStart[at] == origStart[at - 1])
+                        || (end < hayPos && origStart[end] == origStart[end - 1]);
+                if (splitsChar || chewed(eaten, at, end) || glued(text, spanEnd)) {
                     continue;
                 }
                 for (int i = at; i < end; i++) {
                     eaten[i] = true;
                 }
-                hits.put(at, new Span(at, end, List.copyOf(byName.get(name))));
+                hits.put(spanStart, new Span(spanStart, spanEnd, List.copyOf(byName.get(name))));
             }
         }
         return List.copyOf(hits.values());
@@ -119,6 +141,6 @@ public final class Mentions {
 
     /** 名字后面紧跟着字母或数字 = 没整个对上({@code @Ann} 遇上 {@code @Anna})。 */
     private static boolean glued(String text, int end) {
-        return end < text.length() && Character.isLetterOrDigit(text.charAt(end));
+        return end < text.length() && Character.isLetterOrDigit(text.codePointAt(end));
     }
 }

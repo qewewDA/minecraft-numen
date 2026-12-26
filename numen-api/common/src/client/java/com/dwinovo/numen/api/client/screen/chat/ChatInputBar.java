@@ -32,10 +32,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Consumer;
 
 /**
  * 聊天输入行——NumenUI 版的瓤,照原型:一条单行的圆角输入框,左边输入框,右边一格图标。
@@ -162,6 +164,8 @@ public final class ChatInputBar {
     private boolean stripRestored;
     /** 带图的那次发送还在上传:发送键不再接第二次。 */
     private boolean sending;
+    // 选图与粘贴按进入草稿的顺序处理，大图不能被先解码的小图超越。
+    private CompletableFuture<Void> preparing = CompletableFuture.completedFuture(null);
     /** 剪贴板够不着只警告一次,不在每次粘贴时刷日志。 */
     private boolean clipboardWarned;
     /**
@@ -380,8 +384,49 @@ public final class ChatInputBar {
     }
 
     /** 开系统的多选文件框(后台线程),选好的文件一张张过门。 */
+    private RegionPicker region;
+    private com.dwinovo.numen.api.client.agent.CompanionView cropOwner;
+
+    public boolean selectingRegion() {
+        return region != null;
+    }
+
+    public void cancelRegion() {
+        region = null;
+        cropOwner = null;
+    }
+
+    public void regionDown(double x, double y, int button) {
+        region.down(x, y, button);
+    }
+
+    public void regionUp(double x, double y, int button) {
+        region.up(x, y, button);
+    }
+
+    public void renderRegion(GuiGraphics g, int mx, int my) {
+        var owner = cropOwner;
+        boolean compact = ClientPrefs.smallImages();
+        try {
+            if (host.loop() == owner && attachEnabled() && region.render(g, mx, my, image -> prepare(() -> {
+                try (image) {
+                    admit(new Picture("image/png", image.asByteArray()), compact, owner);
+                } catch (java.io.IOException | RuntimeException failure) {
+                    Minecraft.getInstance().execute(() -> {
+                        if (host.loop() == owner) host.onAttachRejected(I18n.get("numen.chat.crop_fail"));
+                    });
+                }
+            }))) return;
+        } catch (RuntimeException ex) {
+            host.onAttachRejected(I18n.get("numen.chat.crop_fail"));
+        }
+        cancelRegion();
+    }
+
     private void pickFiles() {
-        new Thread(() -> {
+        boolean compact = ClientPrefs.smallImages();
+        var owner = host.loop();
+        prepare(() -> {
             String chosen;
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 var filters = stack.mallocPointer(4);
@@ -402,12 +447,12 @@ public final class ChatInputBar {
                         reject(I18n.get(Keys.CHAT_ATTACH_TOO_BIG));
                         continue;
                     }
-                    admit(Files.readAllBytes(file), mediaOf(path));
+                    admit(new Picture(mediaOf(path), Files.readAllBytes(file)), compact, owner);
                 } catch (Exception unreadable) {
                     reject(unreadable.getMessage() == null ? path : unreadable.getMessage());
                 }
             }
-        }, "numen-picture-picker").start();
+        });
     }
 
     /** 按扩展名说媒体类型;不认识的按 PNG 交给门,门读不出来会拒。 */
@@ -435,7 +480,9 @@ public final class ChatInputBar {
             reject(I18n.get(Keys.CHAT_ATTACH_NO_VISION));
             return true;
         }
-        admit(picture.data(), picture.mediaType());
+        boolean compact = ClientPrefs.smallImages();
+        var owner = host.loop();
+        prepare(() -> admit(picture, compact, owner));
         return true;
     }
 
@@ -447,18 +494,23 @@ public final class ChatInputBar {
     }
 
     /** 一张图过收图的门,过了就放进附件条;过不了说一句。 */
-    private void admit(byte[] bytes, String media) {
-        CompletableFuture.supplyAsync(() -> PictureGate.admit(new Picture(media, bytes)))
-                .thenAccept(admission -> Minecraft.getInstance().execute(() -> {
-                    if (admission instanceof PictureGate.Admission.Refused refused) {
-                        reject(refused.why());
-                    } else if (admission instanceof PictureGate.Admission.Admitted admitted) {
-                        attached.add(new DraftPicture(admitted.picture()));
-                    }
-                })).exceptionally(failed -> {
-                    reject(failed.getMessage());
-                    return null;
-                });
+    private void admit(Picture picture, boolean compact, com.dwinovo.numen.api.client.agent.CompanionView owner) {
+        var admission = compact ? PictureGate.admitCompact(picture) : PictureGate.admit(picture);
+        Minecraft.getInstance().execute(() -> {
+            if (host.loop() != owner) return;
+            if (admission instanceof PictureGate.Admission.Refused refused) {
+                reject(refused.why());
+            } else if (admission instanceof PictureGate.Admission.Admitted admitted) {
+                attached.add(new DraftPicture(admitted.picture()));
+            }
+        });
+    }
+
+    private void prepare(Runnable action) {
+        preparing = preparing.thenRunAsync(action).exceptionally(failed -> {
+            reject(failed.getMessage());
+            return null;
+        }).thenRunAsync(() -> {}, Minecraft.getInstance());
     }
 
     private void reject(String reason) {
@@ -500,7 +552,12 @@ public final class ChatInputBar {
         fieldW = w;
         fieldH = h;
         actX = look.actX(x, w);
-        note = host.note(field.value() == null ? "" : field.value());
+        String value = field.value() == null ? "" : field.value();
+        note = host.note(value);
+        if (note == null) {
+            String topic = quickTopic(value);
+            if (topic != null) note = I18n.get(topic.startsWith("/")?"numen.pal.actionFlag":"numen.pal.quickFlag");
+        }
         int noteW = note == null ? 0 : Composer.noteW(Minecraft.getInstance().font.width(note), w);
         field.setBounds(look.textX(x), y, look.textW(w) - noteW, h);
     }
@@ -601,9 +658,18 @@ public final class ChatInputBar {
         return frame.tipAt(mx, my);
     }
 
+    public boolean captureRegion(double mx, double my) {
+        if (!overAttach(mx, my) || !attachEnabled()) return false;
+        var window = Minecraft.getInstance().getWindow();
+        cropOwner = host.loop();
+        if (cropOwner == null) return false;
+        region = new RegionPicker(window.getGuiScaledWidth(), window.getGuiScaledHeight());
+        return true;
+    }
+
     public boolean mouseClicked(double mx, double my, int button) {
         if (overAttach(mx, my)) {
-            if (attachEnabled()) pickFiles();
+            if (attachEnabled() && button == 0) pickFiles();
             return true;
         }
         int removing = attachedAt(mx, my);
@@ -635,6 +701,9 @@ public final class ChatInputBar {
                 && attachState() != Host.Attach.HIDDEN && !sending && pasteImage()) {
             return true;
         }
+        // 输入法保护下，普通回车可以确认补全，执行命令和发言都需要 Ctrl 或 Command。
+        boolean protectEnter = keyCode == KeyCodes.ENTER && ClientPrefs.safeEnter()
+                && !KeyCodes.ctrl(modifiers) && !KeyCodes.superKey(modifiers);
         // 弹层在场时先归它:↑↓ 选、Tab 补/循环、Esc 收、回车先补再谈发送。
         if (popupOpen()) {
             switch (keyCode) {
@@ -660,9 +729,8 @@ public final class ChatInputBar {
                 }
                 case KeyCodes.ENTER -> {
                     if (KeyCodes.shift(modifiers)) break;   // Shift+回车是换行,归输入框
-                    // 命令:回车 = 就要选中这条,现在执行;想接着打参数请按 Tab。
                     fillSelected();
-                    send();
+                    if (!protectEnter) send();
                     return true;
                 }
                 default -> { }
@@ -681,7 +749,7 @@ public final class ChatInputBar {
             return true;
         }
         if (keyCode == KeyCodes.ENTER && !KeyCodes.shift(modifiers) && field != null && field.isFocused()) {
-            send();
+            if (!protectEnter) send();
             return true;
         }
         return ui.keyPressed(keyCode, modifiers);
@@ -765,6 +833,12 @@ public final class ChatInputBar {
 
     // ---- 内部 ----
 
+    private String quickTopic(String text) {
+        if (text == null || text.length()>64 || text.isBlank() || !host.commands() || !attached.isEmpty()
+                || quoteWho != null || !preparing.isDone() || commandMode(text) || waiting()!=null) return null;
+        return com.dwinovo.numen.api.client.command.PartnerCommand.quickTopic(host.loop(),text);
+    }
+
     private void send() {
         if (field == null || panel != null || sending) return;
         String text = field.value() == null ? "" : field.value().trim();
@@ -791,6 +865,17 @@ public final class ChatInputBar {
             host.onCommandReply(reply);
             return;
         }
+        if (!preparing.isDone()) {
+            host.onCommandReply(I18n.get("numen.chat.processing"));
+            return;
+        }
+        String topic = quickTopic(text);
+        if (topic != null) {
+            String answer = com.dwinovo.numen.api.client.command.PartnerCommand.ask(host.loop(),topic);
+            setText("");
+            host.onCommandReply(answer);
+            return;
+        }
         if (quoteWho != null) {
             text = com.dwinovo.numen.api.agent.conversation.Quote.compose(quoteWho, quoteText, text);
         }
@@ -805,20 +890,35 @@ public final class ChatInputBar {
         }
     }
 
-    /** 带图的那一次发送:图一张张存好才清草稿;失败把字与图都留着。 */
+    /** 带图的那一次发送:等服务端确认入队才清草稿。 */
     private void sendWithPictures(String text) {
+        Consumer<Throwable> finish = beginPictureSend();
+        CompletableFuture<List<String>> sent;
+        try {
+            sent = host.onSendWithPictures(text, attachments());
+        } catch (RuntimeException failed) {
+            finish.accept(failed);
+            return;
+        }
+        sent.whenComplete((ids, failed) -> Minecraft.getInstance().execute(() -> finish.accept(failed)));
+    }
+
+    /** 记下这次发出的原稿。等回执期间可继续输入,迟到的图片也可能刚通过检查、加进附件条。 */
+    Consumer<Throwable> beginPictureSend() {
         sending = true;
-        List<Picture> pictures = attachments();
-        host.onSendWithPictures(text, pictures).whenComplete((ids, failed) -> Minecraft.getInstance().execute(() -> {
+        String sentText = text();
+        QuoteState sentQuote = quoteState();
+        List<DraftPicture> sentPictures = List.copyOf(attached);
+        return failed -> {
             sending = false;
-            if (failed == null) {
-                setText("");
-                attached.clear();
-                if (quoteWho != null) cancelQuote();
-            } else {
+            if (failed != null) {
                 host.onAttachRejected(causeOf(failed));
+                return;
             }
-        }));
+            if (Objects.equals(sentText, text())) setText("");
+            attached.removeAll(sentPictures);
+            if (sentQuote != null && sentQuote.equals(quoteState())) cancelQuote();
+        };
     }
 
     private static String causeOf(Throwable failed) {
@@ -946,7 +1046,7 @@ public final class ChatInputBar {
 
     private static String tipOf(Composer.Act act) {
         return t(switch (act) {
-            case SEND -> "numen.chat.send";
+            case SEND -> ClientPrefs.safeEnter() ? "numen.chat.safe_enter_hint" : "numen.chat.send";
             case MIC, RECORDING -> "numen.chat.tip.mic";
             case STOP -> "numen.chat.tip.stop";
         });

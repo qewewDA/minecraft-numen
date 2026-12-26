@@ -1,6 +1,8 @@
 package com.dwinovo.numen.plugins.minecraft.act;
 
+import java.util.List;
 import java.util.function.Consumer;
+import net.minecraft.world.item.ItemStack;
 
 import com.dwinovo.numen.api.entity.NumenPlayer;
 import com.dwinovo.numen.api.entity.BodyAction;
@@ -39,6 +41,27 @@ public final class BlockDigger {
         return refusal;
     }
 
+    /** 留下最后八点耐久。有同物品、同附魔、同自定义数据的备用工具才换，不能改变掉落方式。 */
+    private static final int RESERVE = 8;
+
+    public static boolean worn(ItemStack stack) {
+        return stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() <= RESERVE;
+    }
+
+    static int spareSlot(List<ItemStack> inventory, int chosen) {
+        if (chosen == ToolChoice.Pick.BARE_HAND || !worn(inventory.get(chosen))) return chosen;
+        ItemStack original = inventory.get(chosen).copy();
+        original.setDamageValue(0);
+        for (int slot = 0; slot < inventory.size(); slot++) {
+            ItemStack other = inventory.get(slot);
+            if (!other.is(original.getItem()) || worn(other)) continue;
+            ItemStack spare = other.copy();
+            spare.setDamageValue(0);
+            if (ItemStack.isSameItemSameTags(original, spare)) return slot;
+        }
+        return chosen;
+    }
+
     /** 挖一刻的结果。 */
     public enum DigResult {
         /** 还在挖——接着调。 */
@@ -59,13 +82,17 @@ public final class BlockDigger {
      *
      * @param told 身体为这一下做的动作(把工具拿到手上)交给它,由任务记进回执
      */
-    public DigResult digStep(BlockPos target, Consumer<BodyAction> told) {
+    public DigResult digStep(BlockPos target, com.dwinovo.numen.api.permission.Action.DigPurpose purpose,
+                             Consumer<BodyAction> told) {
         player.controls().stop();
         player.look().at(Vec3.atCenterOf(target));
         if (!target.equals(player.mouse().pressing())) {
-            new ToolChoice(Snapshots.of(player)).take(player.level().getBlockState(target), player.hotbar()).ifPresent(told);
+            var snapshot = Snapshots.of(player);
+            var pick = new ToolChoice(snapshot).best(player.level().getBlockState(target));
+            int slot = snapshot.creative() ? pick.slot() : spareSlot(snapshot.inventory(), pick.slot());
+            player.hotbar().hold(slot).ifPresent(told);
         }
-        var selected = player.mouse().dig(target);
+        var selected = player.mouse().dig(target, purpose);
         if (selected instanceof Strike.Swinging) {
             return DigResult.PROGRESSING;
         } else if (selected instanceof Strike.Missed) {

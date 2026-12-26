@@ -41,6 +41,10 @@ public final class BuildOps {
 
     /** 把这一处变成要盖的样子:整份放一遍;已经是这个样子就不派活,当场交回什么都没放。 */
     public static Job<BuildCompanionTask.Placed> place(ServerCall call, Design design) {
+        return place(call, design, false);
+    }
+
+    public static Job<BuildCompanionTask.Placed> place(ServerCall call, Design design, boolean fillOnly) {
         NumenPlayer her = call.her();
         List<BuildTaskRecord.Target> targets = plan(her, design);
         if (Changes.between(targets, seen(her.serverLevel())).none()) {
@@ -48,7 +52,7 @@ public final class BuildOps {
         }
         boolean consume = !WorkProfile.of(her).freeMaterials();
         long deadline = her.level().getGameTime() + BuildOrder.deadlineTicks(targets.size());
-        return Job.of(new BuildTaskRecord(call, deadline, targets, consume));
+        return Job.of(new BuildTaskRecord(call, deadline, targets, consume, fillOnly));
     }
 
     /** 离要盖的样子还差什么:{@code minecraft.build_diff} 交回的值。 */

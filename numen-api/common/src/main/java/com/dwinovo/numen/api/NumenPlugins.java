@@ -8,18 +8,21 @@ import com.dwinovo.numen.api.gear.GearSource;
 import com.dwinovo.numen.api.entity.CompanionEvents;
 import com.dwinovo.numen.api.entity.CompanionOption;
 import com.dwinovo.numen.api.entity.CompanionOptions;
+import com.dwinovo.numen.api.entity.CompanionRegistry;
 import com.dwinovo.numen.api.entity.NumenPlayer;
 import com.dwinovo.numen.api.event.NumenEvents;
 import com.dwinovo.numen.api.plugin.PluginRoster;
 import com.dwinovo.numen.api.plugin.PluginRoster.Source;
 import com.dwinovo.numen.api.plugin.PluginRoster.Unloading;
 import com.dwinovo.numen.api.plugin.PluginSwitches;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.item.ItemStack;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -323,6 +326,17 @@ public final class NumenPlugins {
         @Override
         public Path configDir() {
             return com.dwinovo.numen.api.NumenPaths.config();
+        }
+
+        @Override
+        public Optional<String> worldId(MinecraftServer server) {
+            if (server == null) return Optional.empty();
+            try {
+                String id = CompanionRegistry.get(server).worldId();
+                return id == null || id.isBlank() ? Optional.empty() : Optional.of(id);
+            } catch (IllegalStateException e) {
+                return Optional.empty();
+            }
         }
 
         @Override

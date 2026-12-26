@@ -6,7 +6,9 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * Per-streaming-call scratchpad: accumulates the partial state of an
@@ -48,6 +50,8 @@ public final class StreamAccumulator {
 
     /** 思考文本增量的累积(展示面;回传照旧走 extras,两不相扰)。 */
     public final StringBuilder reasoning = new StringBuilder();
+    /** 带签名的思考块按流内下标配对回传。展示用的 reasoning 仍按增量到达顺序追加。 */
+    private Map<Integer, ThinkingBlock> thinkingBlocks;
     /** 思考流锁定的方言字段名——首个非空者胜。有的后端同流同文双字段
      *  (reasoning_content 和 reasoning 内容相同),锁定后只认一家,防重复计入。 */
     public String reasoningField;
@@ -95,6 +99,20 @@ public final class StreamAccumulator {
     /** Look up (or create) the tool-call builder for the given stream index. */
     public ToolCallBuilder toolCallAt(int index) {
         return toolCalls.computeIfAbsent(index, k -> new ToolCallBuilder());
+    }
+
+    static final class ThinkingBlock {
+        final StringBuilder text = new StringBuilder();
+        final StringBuilder signature = new StringBuilder();
+    }
+
+    ThinkingBlock thinkingBlockAt(int index) {
+        if (thinkingBlocks == null) thinkingBlocks = new TreeMap<>();
+        return thinkingBlocks.computeIfAbsent(index, k -> new ThinkingBlock());
+    }
+
+    Iterable<ThinkingBlock> thinkingBlocksInOrder() {
+        return thinkingBlocks == null ? List.of() : thinkingBlocks.values();
     }
 
     /** Append a fragment to the named extras buffer (lazy creation). */

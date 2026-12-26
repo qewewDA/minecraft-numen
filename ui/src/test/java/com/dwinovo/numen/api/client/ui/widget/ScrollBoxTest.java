@@ -98,4 +98,19 @@ class ScrollBoxTest {
         assertEquals(8, box.offset(), "偏移量按新内容收口");
         assertEquals(20 - 8, shorter.widgetsView().get(0).y());
     }
+
+    @Test
+    void thumbIsClampedToTinyViewportAndZeroViewportDoesNotDraw() {
+        UiRoot ui = rootWith(0);
+        ScrollBox box = new ScrollBox();
+        WidgetTestSupport.FakeSurface s = new WidgetTestSupport.FakeSurface();
+        box.measure(ui, 0, 0, 50, 0, 100);
+        box.renderThumb(s, WidgetTestSupport.C);
+        assertTrue(s.rects.isEmpty());
+
+        box.measure(ui, 0, 0, 50, 4, 100);
+        box.renderThumb(s, WidgetTestSupport.C);
+        assertEquals(1, s.rects.size());
+        assertTrue(s.rects.get(0)[3] <= 4, "拇指高度不得超过视口高度");
+    }
 }

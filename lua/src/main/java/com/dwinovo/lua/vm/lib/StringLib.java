@@ -123,9 +123,12 @@ public class StringLib extends TwoArgFunction {
 			if (posi <= 0) posi = 1;
 			if (pose > l) pose = l;
 			if (posi > pose) return NONE;  /* empty interval; return no values */
-			n = (int)(pose -  posi + 1);
-			if (posi + n <= pose)  /* overflow? */
-			    error("string slice too long");
+			long count = (long) pose - (long) posi + 1L;
+			if (count > Integer.MAX_VALUE)  /* overflow? */
+				error("string slice too long");
+			if (count > MAX_EXPAND_VALUES)
+				error("string.byte slice too long: " + count + " (max is " + MAX_EXPAND_VALUES + ")");
+			n = (int) count;
 			LuaValue[] v = new LuaValue[n];
 			for (i=0; i<n; i++)
 				v[i] = valueOf(s.luaByte(posi+i-1));
@@ -785,6 +788,27 @@ public class StringLib extends TwoArgFunction {
 	private static final int MAX_CAPTURES = 32;
 	
 	private static final int MAXCCALLS = 200;
+	/** Maximum number of values returned by a single string.byte call. */
+	public static final int MAX_EXPAND_VALUES = LuaTable.MAX_EXPAND_VALUES;
+	/** Maximum backtracking/matching steps per MatchState instance to prevent ReDoS. */
+	public static final int MAX_MATCH_STEPS = 1_000_000;
+
+	/**
+	 * Thrown when pattern matching exceeds {@link #MAX_MATCH_STEPS} or the running thread is interrupted.
+	 * Extends {@link Error} so Lua {@code pcall}/{@code xpcall} cannot swallow it.
+	 */
+	public static final class MatchLimitError extends Error {
+		private final boolean interrupted;
+
+		public MatchLimitError(String message, boolean interrupted) {
+			super(message, null, false, false);
+			this.interrupted = interrupted;
+		}
+
+		public boolean isInterrupted() {
+			return interrupted;
+		}
+	}
 	
 	private static final int CAP_UNFINISHED = -1;
 	private static final int CAP_POSITION = -2;
@@ -830,6 +854,7 @@ public class StringLib extends TwoArgFunction {
 	
 	static class MatchState {
 		int matchdepth;  /* control for recursive depth (to avoid C stack overflow) */
+		int steps;       /* total backtracking/matching steps across reset() calls */
 		final LuaString s;
 		final LuaString p;
 		final Varargs args;
@@ -850,6 +875,15 @@ public class StringLib extends TwoArgFunction {
 		void reset() {
 			level = 0;
 			this.matchdepth = MAXCCALLS;
+		}
+
+		private void step() {
+			if (++steps > MAX_MATCH_STEPS) {
+				throw new MatchLimitError("pattern match exceeded step limit (" + MAX_MATCH_STEPS + ")", false);
+			}
+			if ((steps & 1023) == 0 && Thread.currentThread().isInterrupted()) {
+				throw new MatchLimitError("pattern match interrupted", true);
+			}
 		}
 		
 		private void add_s( Buffer lbuf, LuaString news, int soff, int e ) {
@@ -1041,6 +1075,7 @@ public class StringLib extends TwoArgFunction {
 			if (matchdepth-- == 0) error("pattern too complex");
 			try {
 				while ( true ) {
+					step();
 					// Check if we are at the end of the pattern -
 					// equivalent to the '\0' case in the C version, but our pattern
 					// string is not NUL-terminated.

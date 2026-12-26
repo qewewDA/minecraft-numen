@@ -22,23 +22,27 @@ public final class ApiSearchTool implements NumenTool {
     private static final String MAX_RESULTS = "max_results";
 
     @Override
+    public boolean referenceLookup() {
+        return true;
+    }
+
+    @Override
+    public boolean keepFullResult() {
+        return true;
+    }
+
+    @Override
     public String name() {
         return NAME;
     }
 
     @Override
     public String description() {
-        return "Fetches the documentation of the Lua API so you can call it from the " + ScriptEngine.IN_USE.toolName()
-                + " tool. The namespaces available right now are listed by name; until you fetch one, you know only its "
-                + "name, not its functions or how to use them.\n\n"
-                + "Query forms:\n"
-                + "- \"select:minecraft,ysm.emote\" — fetch these exact names. A namespace returns its guide (what it "
-                + "is for, how its functions fit together, examples) and every function's signature, with its libraries "
-                + "(tables of functions that only compute, like minecraft.shape) listed; a library returns every "
-                + "function's signature; a function returns its full signature, arguments, result fields, examples and "
-                + "notes.\n"
-                + "- \"smelt furnace\" — keyword search across every namespace, up to max_results best matches.\n"
-                + "- \"+ysm model\" — require \"ysm\" in the name, rank by the remaining terms.";
+        return "Read Lua API docs for " + ScriptEngine.IN_USE.toolName()
+                + ". Fetch missing names together. Reuse docs already in context.\n"
+                + "- select:minecraft,ysm.emote gives exact entries. Namespace: guide, signatures and libraries. "
+                + "Library: signatures. Function: arguments, results, examples and notes.\n"
+                + "- smelt furnace searches all docs. +ysm model requires ysm in the name.";
     }
 
     /** 只读登记表:查多少次世界与她都和之前一样。 */

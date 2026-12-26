@@ -25,6 +25,8 @@ public final class BuildTaskRecord extends TaskRecord<BuildCompanionTask.Placed>
     public final List<Target> targets;
     /** 是否消耗背包材料:随能力画像而定(创造免耗材,生存逐格真扣)。 */
     public final boolean consumeMaterials;
+    /** 已保存的工程只补空格，普通施工沿用原有让路规则。 */
+    public final boolean fillOnly;
 
     /** 花掉的带数据的叠(潜影盒里装着东西、附魔物……):描述 → 件数,先见先列。和白货没区别的不记,清单里本来就看得见。 */
     private final Map<String, Integer> spentWithData = new java.util.LinkedHashMap<>();
@@ -44,7 +46,18 @@ public final class BuildTaskRecord extends TaskRecord<BuildCompanionTask.Placed>
      */
     public BuildTaskRecord(String name, String toolCallId, long deadlineGameTime, List<Target> targets,
                            boolean consumeMaterials) {
+        this(name, toolCallId, deadlineGameTime, targets, consumeMaterials, false);
+    }
+
+    public BuildTaskRecord(ServerCall call, long deadlineGameTime, List<Target> targets,
+                           boolean consumeMaterials, boolean fillOnly) {
+        this(call.fn(), call.callId(), deadlineGameTime, targets, consumeMaterials, fillOnly);
+    }
+
+    private BuildTaskRecord(String name, String toolCallId, long deadlineGameTime, List<Target> targets,
+                            boolean consumeMaterials, boolean fillOnly) {
         super(name, toolCallId, deadlineGameTime);
+        this.fillOnly = fillOnly;
         this.targets = promotePlainCells(targets);
         this.consumeMaterials = consumeMaterials;
     }

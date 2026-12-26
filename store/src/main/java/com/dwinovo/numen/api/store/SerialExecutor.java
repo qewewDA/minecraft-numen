@@ -1,7 +1,8 @@
 package com.dwinovo.numen.api.store;
 
 import java.util.ArrayDeque;
-import java.util.Queue;
+import java.util.Deque;
+import java.util.Iterator;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 
@@ -15,7 +16,7 @@ import java.util.concurrent.TimeUnit;
 public final class SerialExecutor implements Executor {
 
     private final Executor delegate;
-    private final Queue<Runnable> queue = new ArrayDeque<>();
+    private final Deque<Runnable> queue = new ArrayDeque<>();
     private boolean running;
 
     public SerialExecutor(Executor delegate) {
@@ -24,14 +25,41 @@ public final class SerialExecutor implements Executor {
 
     @Override
     public void execute(Runnable task) {
-        synchronized (this) {
-            queue.add(task);
-            if (running) {
+        if (enqueue(task)) {
+            startDrain(task);
+        }
+    }
+
+    synchronized boolean enqueue(Runnable task) {
+        queue.add(task);
+        if (running) {
+            return false;
+        }
+        running = true;
+        return true;
+    }
+
+    void startDrain(Runnable task) {
+        try {
+            delegate.execute(this::drain);
+        } catch (Throwable t) {
+            synchronized (this) {
+                removeLast(task);
+                running = false;
+                notifyAll();
+            }
+            throw t;
+        }
+    }
+
+    private void removeLast(Runnable target) {
+        Iterator<Runnable> it = queue.descendingIterator();
+        while (it.hasNext()) {
+            if (it.next() == target) {
+                it.remove();
                 return;
             }
-            running = true;
         }
-        delegate.execute(this::drain);
     }
 
     /**
@@ -40,7 +68,7 @@ public final class SerialExecutor implements Executor {
     public boolean awaitIdle(long timeout, TimeUnit unit) throws InterruptedException {
         long deadline = System.nanoTime() + unit.toNanos(timeout);
         synchronized (this) {
-            while (running) {
+            while (running || !queue.isEmpty()) {
                 long left = deadline - System.nanoTime();
                 if (left <= 0) {
                     return false;
@@ -53,7 +81,12 @@ public final class SerialExecutor implements Executor {
 
     /** 此刻没有任务在跑或排着。只读。 */
     public synchronized boolean idle() {
-        return !running;
+        return !running && queue.isEmpty();
+    }
+
+    /** 此刻队里有没有排着等待的任务。只读。 */
+    synchronized boolean hasQueued() {
+        return !queue.isEmpty();
     }
 
     private void drain() {

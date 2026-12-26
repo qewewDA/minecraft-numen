@@ -14,8 +14,9 @@ final class YsmGuide {
             Yes Steve Model (YSM) changes how a player looks: a model with its own textures, and emotes that the model brings. This plugin lets you change your own look the way your owner does, and play your model's emotes.
 
             ## How it fits together
+            - Search large collections by id with ysm.find_models(query). If next is present, pass it as the offset option for the next 32 matches.
             - `ysm.models()` is where to start. It returns, at once, the model you wear now, every model you can switch to and the textures the current model brings.
-            - `ysm.switch_model(model)` changes your model. Write the model id exactly as `options` lists it, never the display name; for another texture of the same model, name one of its `textures` as well. You can wear exactly the models your owner is authorized for; one outside that set is refused by YSM, and the call says so.
+            - `ysm.switch_model(model)` changes your model. Write the model id exactly as `models` lists it, never the display name; for another texture of the same model, name one of its `textures` as well. You can wear exactly the models your owner is authorized for; one outside that set is refused by YSM, and the call says so.
             - `ysm.emote(name)` plays one of the current model's emotes (`extra1` to `extra8` on most models; `ysm.emote("stop")` stops it). YSM does not tell the server which emotes a model has, so the call returns nothing and cannot check the name; each model brings its own, and an emote ends the moment you move or switch model.
 
             ## Example

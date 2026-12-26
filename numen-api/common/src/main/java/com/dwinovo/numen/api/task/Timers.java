@@ -11,6 +11,7 @@ import com.dwinovo.numen.api.entity.NumenPlayer;
 import com.dwinovo.numen.api.event.NumenEvents;
 import com.dwinovo.numen.api.platform.ServerLifecycle;
 import com.dwinovo.numen.api.records.TimerBook;
+import com.dwinovo.numen.api.program.ServerPrograms;
 import com.dwinovo.numen.api.sdk.EntityLabel;
 import com.dwinovo.numen.api.seat.ServerSeats;
 
@@ -89,8 +90,18 @@ public final class Timers {
         /** 她的座位上有人坐。 */
         boolean seated(UUID companion);
 
+        /** 能接收只在空闲时触发的日程。没有身体状态的接收端保守跳过。 */
+        default boolean idle(UUID companion) {
+            return false;
+        }
+
         /** 日程到点了,替主人说这一句。 */
         void say(UUID companion, Schedule schedule);
+
+        /** 仅条件日程才取样。无游戏环境时跳过本轮。 */
+        default DailyRoutine.Scene scene(UUID companion) {
+            return null;
+        }
     }
 
     private record Loaded(MinecraftServer server, Timers timers) {
@@ -99,6 +110,7 @@ public final class Timers {
     /** 这台服务器的定时;服务器停止时丢掉。 */
     private static volatile Loaded current;
 
+    final DutyBoard duties = new DutyBoard();
     private final Database database;
     /** 同伴 → 编号 → 定时,两种都在里面;由 {@code this} 守着。 */
     private final Map<UUID, Map<String, TimerBook.Timer>> timers = new HashMap<>();
@@ -147,6 +159,7 @@ public final class Timers {
 
     /** 她的定时在内存里不再留。 */
     public synchronized void forget(UUID companion) {
+        duties.forget(companion);
         timers.remove(companion);
     }
 
@@ -263,6 +276,9 @@ public final class Timers {
     /** 一句话与一个间隔够不够格:够格返回去掉首尾空白的话。 */
     private static String checked(String words, long every) {
         String said = words == null ? "" : words.strip();
+        if (DailyRoutine.marked(said) && DailyRoutine.parse(said) == null) {
+            throw new IllegalArgumentException("Invalid idle schedule. Expected e.g. [idle:day,clear,miner] followed by a message.");
+        }
         if (said.isEmpty()) {
             throw new IllegalArgumentException("a schedule needs words to say");
         }
@@ -303,7 +319,12 @@ public final class Timers {
             TimerBook.Timer timer = owned.timer();
             if (timer.every().isPresent()) {
                 Schedule fired = hands.seated(companion) ? advance(companion, timer.id(), now) : null;
-                if (fired != null) {
+                // 忙时跳过整轮，不丢进队列排队，也不在下次扫描时补发。
+                if (fired != null && (!fired.idleOnly() || hands.idle(companion))) {
+                    if (DailyRoutine.marked(fired.words())) {
+                        DailyRoutine rule = DailyRoutine.parse(fired.words());
+                        if (rule == null || !rule.matches(hands.scene(companion))) continue;
+                    }
                     hands.say(companion, fired);
                 }
             } else if (hands.remind(companion, timer)) {
@@ -371,7 +392,13 @@ public final class Timers {
         }
     }
 
-    /** 服务端主线程上办到点的事。 */
+    /** 接收空闲日程的身体条件。 */
+    static boolean rested(NumenPlayer body) {
+        return body != null && body.isAlive() && !body.isSleeping() && !body.isPassenger()
+                && body.getHealth() > body.getMaxHealth() / 2 && body.getFoodData().getFoodLevel() > 6
+                && CompanionTickDispatcher.currentTaskFor(body.getUUID()) == null;
+    }
+
     private record ServerHands(MinecraftServer server) implements Hands {
 
         @Override
@@ -389,8 +416,24 @@ public final class Timers {
         }
 
         @Override
+        public DailyRoutine.Scene scene(UUID companion) {
+            var profile = server.getSingleplayerProfile();
+            if (!server.isSingleplayer() || profile == null) return null;
+            var body = NumenPlayer.findByUuid(server, companion);
+            if (body == null || !body.isOwnedByPlayer(profile.getId())
+                    || Timers.of(server).duties.occupied(companion, server.overworld().getGameTime())) return null;
+            return DailyRoutine.observe(body);
+        }
+
+        @Override
         public boolean seated(UUID companion) {
             return ServerSeats.occupied(companion);
+        }
+
+        @Override
+        public boolean idle(UUID companion) {
+            NumenPlayer body = NumenPlayer.findByUuid(server, companion);
+            return rested(body) && !ServerPrograms.running(companion);
         }
 
         /** 主人说话的那个口子({@link ServerSeats#hear})把"主人说了这句话"存进她的队列,开标签上带来源,面板据此标"定时"。 */

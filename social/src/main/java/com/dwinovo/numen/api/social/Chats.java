@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -121,6 +122,7 @@ public final class Chats {
      * @throws Refusal 聊天不存在、发话的或被点名的不是成员、{@code wokenBy} 不是一句话、接力数到顶
      */
     public static Posted post(Tx tx, String chat, Party author, String text, Addressing addressing, MessageRef wokenBy, long now) {
+        Objects.requireNonNull(text, "text");
         Chat found = require(tx, chat);
         List<Party> members = members(tx, chat).stream().map(Member::party).toList();
         if (!members.contains(author)) {

@@ -65,4 +65,11 @@ class SettingsTest {
         assertFalse(s.listed(Verb.COMMAND, "msg"));
         assertEquals(List.of(), s.entries());
     }
+
+    @Test
+    void setTierLoosensRejectsNullTier() {
+        Edit.SetTier edit = new Edit.SetTier(Verb.DROP, null);
+        NullPointerException ex = assertThrows(NullPointerException.class, () -> edit.loosens(Settings.FACTORY));
+        assertEquals("tier", ex.getMessage());
+    }
 }

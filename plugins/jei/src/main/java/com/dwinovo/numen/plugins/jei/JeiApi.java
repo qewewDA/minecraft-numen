@@ -14,6 +14,8 @@ public final class JeiApi {
     @Fn("The recipes that make an item, from your owner's JEI.")
     @Note("Adds what the game's own recipe list lacks: which machine does it, the category's name in your owner's language, "
             + "fluids with their amounts. Chance, time, heat and energy are not read from JEI, so they are never given.")
+    @Note("One input per visible slot, including repeated slots. Parenthesized alternatives are choices for one slot, "
+            + "up to eight per slot. Verify ingredient data and machine rules before crafting.")
     public static RecipePage recipes(ClientCall call, JeiQuery args) {
         return JeiLookups.recipes(args.item());
     }

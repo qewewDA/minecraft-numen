@@ -7,11 +7,13 @@ import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -193,8 +195,8 @@ public final class AppendLog {
             first = false;
             records.add(o);
         }
-        int from = head != null && head.has(VERSION) ? head.get(VERSION).getAsInt() : 1;
-        created = head != null && head.has("created") ? head.get("created").getAsLong() : fileTime();
+        int from = headerVersion(head);
+        created = headerCreated(head);
         if (from < format.current) {
             migrate(records, from);
         } else {
@@ -216,12 +218,15 @@ public final class AppendLog {
             throw new StoreException("upgrading " + file + " failed (from version " + from + "): " + e, e);
         }
         Path bak = file.resolveSibling(file.getFileName() + ".v" + from + ".bak");
-        try {
-            if (!Files.exists(bak)) {
-                Files.copy(file, bak);
+        if (!Files.exists(bak)) {
+            Path tmp = Atomic.tmpOf(bak);
+            try {
+                Files.copy(file, tmp, StandardCopyOption.REPLACE_EXISTING);
+                Atomic.swap(tmp, bak);
+            } catch (IOException e) {
+                Atomic.discard(tmp, e);
+                throw new StoreException("cannot keep the backup " + bak + ": " + e, e);
             }
-        } catch (IOException e) {
-            throw new StoreException("cannot keep the backup " + bak + ": " + e, e);
         }
         Atomic.write(file, render(chained));
         index(chained);
@@ -362,6 +367,12 @@ public final class AppendLog {
      * 日志打不开(迁移失败)时不写盘,以免新记录混进还没升级的文件。
      */
     public Record append(String type, JsonObject body) {
+        if (type == null || type.isBlank() || HEADER.equals(type)) {
+            throw new IllegalArgumentException("a record type must be non-blank and not '" + HEADER + "'");
+        }
+        if (body == null) {
+            throw new IllegalArgumentException("a record body must not be null");
+        }
         for (String key : RESERVED) {
             if (body.has(key)) {
                 throw new IllegalArgumentException("a record body may not use " + key);
@@ -369,13 +380,12 @@ public final class AppendLog {
         }
         JsonObject record = new JsonObject();
         String line = null;
-        boolean writable = true;
+        StoreException openError = null;
         synchronized (this) {
             try {
                 open();
             } catch (StoreException e) {
-                io.onError().accept(e);
-                writable = false;
+                openError = e;
             }
             String id = freshId(ids);
             record.addProperty("type", type);
@@ -383,14 +393,16 @@ public final class AppendLog {
             record.add("parentId", leaf == null ? JsonNull.INSTANCE : new JsonPrimitive(leaf));
             record.addProperty("ts", System.currentTimeMillis());
             body.entrySet().forEach(e -> record.add(e.getKey(), e.getValue()));
-            if (writable) {
+            if (openError == null) {
                 line = (endsWithNewline ? "" : "\n") + record + "\n";
                 endsWithNewline = true;
                 ids.add(id);
                 leaf = id;
             }
         }
-        if (writable) {
+        if (openError != null) {
+            io.onError().accept(openError);
+        } else {
             String toWrite = line;
             io.write(() -> appendLine(toWrite));
         }
@@ -403,17 +415,25 @@ public final class AppendLog {
      */
     public void rewrite(List<JsonObject> records) {
         String text;
+        StoreException openError = null;
         synchronized (this) {
             try {
                 open();
             } catch (StoreException e) {
-                io.onError().accept(e);
-                return;
+                openError = e;
             }
-            List<JsonObject> chained = chain(records);
-            index(chained);
-            endsWithNewline = true;
-            text = chained.isEmpty() ? null : render(chained);
+            if (openError == null) {
+                List<JsonObject> chained = chain(records);
+                index(chained);
+                endsWithNewline = true;
+                text = chained.isEmpty() ? null : render(chained);
+            } else {
+                text = null;
+            }
+        }
+        if (openError != null) {
+            io.onError().accept(openError);
+            return;
         }
         if (text == null) {
             io.write(this::deleteFile);
@@ -513,6 +533,54 @@ public final class AppendLog {
             return Files.getLastModifiedTime(file).toMillis();
         } catch (IOException e) {
             return System.currentTimeMillis();
+        }
+    }
+
+    private int headerVersion(JsonObject head) {
+        if (head == null || !head.has(VERSION)) {
+            return 1;
+        }
+        JsonElement el = head.get(VERSION);
+        if (!(el instanceof JsonPrimitive p) || !p.isNumber()) {
+            throw new StoreException("invalid header version in " + file + ": " + el);
+        }
+        try {
+            BigDecimal bd = p.getAsBigDecimal();
+            if (bd.stripTrailingZeros().scale() > 0
+                    || bd.compareTo(BigDecimal.ONE) < 0
+                    || bd.compareTo(BigDecimal.valueOf(Integer.MAX_VALUE)) > 0) {
+                throw new StoreException("invalid header version in " + file + ": " + el);
+            }
+            return bd.intValueExact();
+        } catch (RuntimeException e) {
+            if (e instanceof StoreException se) {
+                throw se;
+            }
+            throw new StoreException("invalid header version in " + file + ": " + el, e);
+        }
+    }
+
+    private long headerCreated(JsonObject head) {
+        if (head == null || !head.has("created")) {
+            return fileTime();
+        }
+        JsonElement el = head.get("created");
+        if (!(el instanceof JsonPrimitive p) || !p.isNumber()) {
+            throw new StoreException("invalid header created timestamp in " + file + ": " + el);
+        }
+        try {
+            BigDecimal bd = p.getAsBigDecimal();
+            if (bd.stripTrailingZeros().scale() > 0
+                    || bd.compareTo(BigDecimal.valueOf(Long.MIN_VALUE)) < 0
+                    || bd.compareTo(BigDecimal.valueOf(Long.MAX_VALUE)) > 0) {
+                throw new StoreException("invalid header created timestamp in " + file + ": " + el);
+            }
+            return bd.longValueExact();
+        } catch (RuntimeException e) {
+            if (e instanceof StoreException se) {
+                throw se;
+            }
+            throw new StoreException("invalid header created timestamp in " + file + ": " + el, e);
         }
     }
 

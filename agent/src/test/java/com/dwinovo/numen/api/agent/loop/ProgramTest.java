@@ -553,4 +553,67 @@ class ProgramTest {
         new Program("q", "for i = 1, 150 do area.has(\"ores\") end", atOnce, Runnable::run, o -> outcome = o).start();
         assertEquals(150, outcome.calls().size());
     }
+
+    @Test
+    void cancelBeforeStartFinishesAsStoppedAndLaterStartDoesNothing() {
+        List<Runnable> queued = new ArrayList<>();
+        Program program = new Program("pre", "area.has(\"ores\")", port, queued::add, o -> {
+            assertNull(outcome, "the outcome came twice");
+            outcome = o;
+        });
+
+        program.cancel(STOPPED_BY_ID, true);
+        program.start();
+        queued.forEach(Runnable::run);
+
+        assertEquals(new ScriptCall.Ending(ScriptCall.Status.STOPPED, null), outcome.ending());
+        assertFalse(receipt().get("success").getAsBoolean());
+        assertTrue(lines.isEmpty());
+        assertTrue(callIds.isEmpty());
+    }
+
+    @Test
+    void dispatchThrowingReportsErrorAndStopsCleanly() {
+        Program.Port throwing = new Program.Port() {
+            @Override
+            public ScriptCatalog catalog() {
+                return CATALOG;
+            }
+
+            @Override
+            public Invocation invocation(ScriptRun.Call call) {
+                return port.invocation(call);
+            }
+
+            @Override
+            public void dispatch(String callId, Invocation invocation, Consumer<String> done) {
+                throw new IllegalStateException("dispatch boom");
+            }
+
+            @Override
+            public ScriptCall.Finish finish(EventQueue.Entry entry) {
+                return null;
+            }
+
+            @Override
+            public void forward(EventQueue.Entry entry) {
+            }
+
+            @Override
+            public long now() {
+                return 0;
+            }
+        };
+        Program program = new Program("boom", "area.has(\"ores\")", throwing, Runnable::run, o -> {
+            assertNull(outcome, "the outcome came twice");
+            outcome = o;
+        });
+
+        program.start();
+        program.cancel(STOPPED_BY_ID, true);
+
+        assertEquals(new ScriptCall.Ending(ScriptCall.Status.ERROR, ErrorKind.FAILED.wire()), outcome.ending());
+        assertFalse(receipt().get("success").getAsBoolean());
+        assertTrue(message().contains("dispatch boom"), message());
+    }
 }

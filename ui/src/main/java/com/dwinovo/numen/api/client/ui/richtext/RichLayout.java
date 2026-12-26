@@ -107,7 +107,10 @@ public final class RichLayout {
     private static void para(Para p, int maxW, Metrics m, List<Row> rows) {
         int indent = p.prefix().isEmpty() ? 0 : m.width(p.prefix(), 0);
         Line line = new Line(indent, m);
-        if (p.marked() && !p.prefix().isEmpty()) line.frags.add(new Frag(p.prefix(), 0, null, 0, indent));
+        if (p.marked() && !p.prefix().isEmpty()) {
+            line.x = 0;
+            line.add(p.prefix(), Run.of(p.prefix()), indent);
+        }
         for (Run run : p.runs()) {
             for (String piece : pieces(run.text())) {
                 if (piece.equals("\n")) {
@@ -230,9 +233,14 @@ public final class RichLayout {
         }
     }
 
-    /** 正在排的这一行。相邻同样式同链接的字并成一段。 */
+    /** 正在排的这一行。相邻同样式同链接的字并成一段(用 StringBuilder 累积,避免 O(L^2) 拼接)。 */
     private static final class Line {
         final List<Frag> frags = new ArrayList<>();
+        StringBuilder lastText;
+        int lastStyle;
+        String lastLink;
+        int lastX;
+        int lastW;
         int x;
         boolean code;
         final Metrics m;
@@ -244,25 +252,36 @@ public final class RichLayout {
 
         void restart(int indent) {
             frags.clear();
+            lastText = null;
             x = indent;
         }
 
-        void add(String text, Run run, int w) {
-            if (!frags.isEmpty()) {
-                Frag last = frags.get(frags.size() - 1);
-                if (last.style() == run.style() && java.util.Objects.equals(last.link(), run.link())
-                        && last.x() + last.w() == x) {
-                    frags.set(frags.size() - 1, new Frag(last.text() + text, last.style(), last.link(), last.x(),
-                            last.w() + w));
-                    x += w;
-                    return;
-                }
+        private void flushLast() {
+            if (lastText != null) {
+                frags.add(new Frag(lastText.toString(), lastStyle, lastLink, lastX, lastW));
+                lastText = null;
             }
-            frags.add(new Frag(text, run.style(), run.link(), x, w));
+        }
+
+        void add(String text, Run run, int w) {
+            if (lastText != null && lastStyle == run.style() && java.util.Objects.equals(lastLink, run.link())
+                    && lastX + lastW == x) {
+                lastText.append(text);
+                lastW += w;
+                x += w;
+                return;
+            }
+            flushLast();
+            lastText = new StringBuilder(text);
+            lastStyle = run.style();
+            lastLink = run.link();
+            lastX = x;
+            lastW = w;
             x += w;
         }
 
         Row row() {
+            flushLast();
             if (frags.isEmpty()) return new Row(List.of(), code, 0);
             Frag last = frags.get(frags.size() - 1);
             // 代码行右边留一个和左边一样的空白;其余行不算行尾的空格

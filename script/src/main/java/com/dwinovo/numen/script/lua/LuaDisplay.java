@@ -2,6 +2,7 @@ package com.dwinovo.numen.script.lua;
 
 import com.dwinovo.lua.LuaSandbox;
 
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -16,16 +17,20 @@ import java.util.Map;
  */
 final class LuaDisplay {
 
+    private static final int MAX_DEPTH = 64;
+    private static final int MAX_NODES = 65_536;
+
     private LuaDisplay() {}
 
     /** 一个值(null、布尔、数、字符串、列表、名字到值的表)的 JSON。 */
     static String of(Object value) {
         StringBuilder out = new StringBuilder();
-        write(value, out);
+        write(value, out, new IdentityHashMap<>(), 0, new int[1]);
         return out.toString();
     }
 
-    private static void write(Object value, StringBuilder out) {
+    private static void write(Object value, StringBuilder out, IdentityHashMap<Object, Boolean> visiting, int depth,
+                              int[] nodes) {
         if (value == null) {
             out.append("null");
         } else if (value instanceof String s) {
@@ -37,33 +42,57 @@ final class LuaDisplay {
         } else if (value instanceof Boolean b) {
             out.append(b);
         } else if (value instanceof List<?> list) {
-            out.append('[');
-            boolean first = true;
-            for (Object item : list) {
-                if (!first) {
-                    out.append(',');
+            enter(list, visiting, depth, nodes);
+            try {
+                out.append('[');
+                boolean first = true;
+                for (Object item : list) {
+                    if (!first) {
+                        out.append(',');
+                    }
+                    first = false;
+                    write(item, out, visiting, depth + 1, nodes);
                 }
-                first = false;
-                write(item, out);
+                out.append(']');
+            } finally {
+                visiting.remove(list);
             }
-            out.append(']');
-        } else if (value instanceof Map<?, ?> map && map.isEmpty()) {
-            out.append("[]");
         } else if (value instanceof Map<?, ?> map) {
-            out.append('{');
-            boolean first = true;
-            for (Map.Entry<?, ?> e : map.entrySet()) {
-                if (!first) {
-                    out.append(',');
+            enter(map, visiting, depth, nodes);
+            try {
+                if (map.isEmpty()) {
+                    out.append("[]");
+                    return;
                 }
-                first = false;
-                text(String.valueOf(e.getKey()), out);
-                out.append(':');
-                write(e.getValue(), out);
+                out.append('{');
+                boolean first = true;
+                for (Map.Entry<?, ?> e : map.entrySet()) {
+                    if (!first) {
+                        out.append(',');
+                    }
+                    first = false;
+                    text(String.valueOf(e.getKey()), out);
+                    out.append(':');
+                    write(e.getValue(), out, visiting, depth + 1, nodes);
+                }
+                out.append('}');
+            } finally {
+                visiting.remove(map);
             }
-            out.append('}');
         } else {
             throw new IllegalArgumentException("cannot write " + value + " as JSON");
+        }
+    }
+
+    private static void enter(Object container, IdentityHashMap<Object, Boolean> visiting, int depth, int[] nodes) {
+        if (depth >= MAX_DEPTH) {
+            throw new IllegalArgumentException("value nesting too deep (max " + MAX_DEPTH + ")");
+        }
+        if (++nodes[0] > MAX_NODES) {
+            throw new IllegalArgumentException("value expansion exceeded node limit (" + MAX_NODES + ")");
+        }
+        if (visiting.put(container, Boolean.TRUE) != null) {
+            throw new IllegalArgumentException("cannot write cyclic value as JSON");
         }
     }
 

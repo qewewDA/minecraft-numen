@@ -5,8 +5,10 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -111,8 +113,18 @@ public final class JsonDoc {
             }
             doc = root.getAsJsonObject();
             // 版本号是数字;不是数字的 v 是第 1 版文档自己的内容(比如一张"名字 → 内容"的表里叫 v 的那项)
-            version = doc.get(VERSION) instanceof com.google.gson.JsonPrimitive p && p.isNumber()
-                    ? doc.remove(VERSION).getAsInt() : 1;
+            if (doc.get(VERSION) instanceof JsonPrimitive p && p.isNumber()) {
+                BigDecimal raw = p.getAsBigDecimal();
+                if (raw.stripTrailingZeros().scale() > 0
+                        || raw.compareTo(BigDecimal.ONE) < 0
+                        || raw.compareTo(BigDecimal.valueOf(Integer.MAX_VALUE)) > 0) {
+                    throw new StoreException(file + " has invalid version " + p);
+                }
+                version = raw.intValueExact();
+                doc.remove(VERSION);
+            } else {
+                version = 1;
+            }
         } catch (RuntimeException e) {
             if (e instanceof StoreException se) {
                 throw se;

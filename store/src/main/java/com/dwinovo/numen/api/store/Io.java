@@ -47,7 +47,7 @@ public record Io(Executor executor, Consumer<StoreException> onError) {
         executor.execute(() -> {
             try {
                 result.complete(job.get());
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
                 result.completeExceptionally(e);
             }
         });

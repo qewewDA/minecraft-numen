@@ -1,7 +1,9 @@
 package com.dwinovo.numen.api.client.screen.chat;
 
+import com.dwinovo.numen.api.agent.provider.Picture;
 import com.dwinovo.numen.api.client.agent.CompanionView;
 import com.dwinovo.numen.api.client.ui.KeyCodes;
+import com.dwinovo.numen.api.client.data.ClientPrefs;
 import com.dwinovo.numen.api.client.ui.part.Composer;
 import net.minecraft.client.resources.language.NumenTestLanguage;
 import org.junit.jupiter.api.BeforeAll;
@@ -14,6 +16,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 输入行上:斜杠开头的是命令、交给命令层,不当话发出去;别的话照常发出去。 */
@@ -32,6 +35,7 @@ class ChatInputBarCommandTest {
         final CompanionView loop;
         final List<String> sent = new ArrayList<>();
         final List<String> replies = new ArrayList<>();
+        final List<String> failures = new ArrayList<>();
 
         Host(CompanionView loop) {
             this.loop = loop;
@@ -43,6 +47,7 @@ class ChatInputBarCommandTest {
         @Override public String hint() { return ""; }
         @Override public CompanionView loop() { return loop; }
         @Override public void onCommandReply(String reply) { replies.add(reply); }
+        @Override public void onAttachRejected(String reason) { failures.add(reason); }
     }
 
     private static ChatInputBar bar(Host host) {
@@ -57,11 +62,94 @@ class ChatInputBarCommandTest {
     }
 
     @Test
+    void protectedEnterDoesNotSendTextOrDispatchACommandAndKeepsFocus() {
+        boolean before = ClientPrefs.safeEnter();
+        try {
+            ClientPrefs.setSafeEnter(true);
+            Host host = new Host(new CompanionView(HER, null, feed -> { }));
+            ChatInputBar bar = bar(host);
+            type(bar, "先选词🙂");
+            assertTrue(bar.isFieldFocused());
+            assertEquals("先选词🙂", bar.text());
+            assertTrue(host.sent.isEmpty());
+            bar.keyPressed(KeyCodes.ENTER, KeyCodes.MOD_CTRL);
+            assertEquals(List.of("先选词🙂"), host.sent);
+            type(bar, "/nosuchthing");
+            assertEquals("/nosuchthing", bar.text());
+            assertTrue(host.replies.isEmpty());
+        } finally {
+            ClientPrefs.setSafeEnter(before);
+        }
+    }
+
+    @Test
+    void protectedCommandCompletionNeedsAnExplicitSendAfterFilling() {
+        boolean before = ClientPrefs.safeEnter();
+        try {
+            ClientPrefs.setSafeEnter(true);
+            Host host = new Host(new CompanionView(HER, null, feed -> { }));
+            ChatInputBar bar = bar(host);
+            type(bar, "/jo");
+            assertEquals("/jobs", bar.text());
+            bar.keyPressed(KeyCodes.ENTER, 0);
+            assertEquals("/jobs", bar.text());
+            assertTrue(host.replies.isEmpty());
+            bar.keyPressed(KeyCodes.ENTER, KeyCodes.MOD_CTRL);
+            assertEquals(1, host.replies.size());
+            assertTrue(host.sent.isEmpty());
+            assertEquals("", bar.text());
+        } finally {
+            ClientPrefs.setSafeEnter(before);
+        }
+    }
+
+    @Test
     void plainWordsStillGoOut() {
         Host host = new Host(new CompanionView(HER, null, feed -> { }));
         type(bar(host), "大家好");
         assertEquals(List.of("大家好"), host.sent);
         assertTrue(host.replies.isEmpty(), host.replies.toString());
+    }
+
+    @Test
+    void queueRejectionKeepsTheDraftQuotePicturesAndKeyboardFocus() {
+        Host host = new Host(new CompanionView(HER, null, feed -> { }));
+        ChatInputBar bar = bar(host);
+        var original = new Picture("image/png", new byte[] {1, 2});
+        bar.setText("  这张图  ");
+        bar.quote("主人", "前一句");
+        bar.restoreAttachments(List.of(original));
+        assertTrue(bar.isFieldFocused());
+        bar.beginPictureSend().accept(new IllegalStateException("queue rejected"));
+        assertEquals(List.of("queue rejected"), host.failures);
+        assertEquals("  这张图  ", bar.text());
+        assertEquals(new ChatInputBar.QuoteState("主人", "前一句"), bar.quoteState());
+        assertEquals(List.of(original), bar.attachments());
+        assertTrue(bar.isFieldFocused());
+
+        bar.beginPictureSend().accept(null);
+        assertEquals("", bar.text());
+        assertNull(bar.quoteState());
+        assertTrue(bar.attachments().isEmpty());
+        assertTrue(bar.isFieldFocused());
+    }
+
+    @Test
+    void delayedConfirmationLeavesNewTextQuoteAndReattachedPictureAlone() {
+        ChatInputBar bar = bar(new Host(new CompanionView(HER, null, feed -> { })));
+        var original = new Picture("image/png", new byte[] {1, 2});
+        bar.setText("这张图");
+        bar.quote("主人", "前一句");
+        bar.restoreAttachments(List.of(original));
+        var confirm = bar.beginPictureSend();
+        bar.setText("下一句话");
+        bar.quote("同伴", "新引用");
+        bar.restoreAttachments(List.of(original));
+        confirm.accept(null);
+        assertEquals("下一句话", bar.text());
+        assertEquals(new ChatInputBar.QuoteState("同伴", "新引用"), bar.quoteState());
+        assertEquals(List.of(original), bar.attachments());
+        assertTrue(bar.isFieldFocused());
     }
 
     @Test

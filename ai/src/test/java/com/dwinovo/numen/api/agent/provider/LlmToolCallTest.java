@@ -67,6 +67,19 @@ class LlmToolCallTest {
         assertEquals(LlmToolCall.NO_ARGS, argsOf("好的,我这就过去"));
     }
 
+    @Test
+    void lenientNonStandardJsonObjectsBecomeNoArgs() {
+        assertEquals(LlmToolCall.NO_ARGS, argsOf("{x: 1}"));
+        assertEquals(LlmToolCall.NO_ARGS, argsOf("{'x': 1}"));
+        assertEquals(LlmToolCall.NO_ARGS, argsOf("{\"x\": 1,}"));
+        assertEquals(LlmToolCall.NO_ARGS, argsOf("{\"x\": 'a'}"));
+        assertEquals(LlmToolCall.NO_ARGS, argsOf("{\"x\": 1} trailing"));
+        assertEquals(LlmToolCall.NO_ARGS, argsOf("{\"x\": 1}{\"y\": 2}"));
+        assertEquals(LlmToolCall.NO_ARGS, argsOf("{\"x\": 1 /* comment */}"));
+        assertEquals(LlmToolCall.NO_ARGS, argsOf("{\"x\": NaN}"));
+        assertEquals(LlmToolCall.NO_ARGS, argsOf("{\"x\": \"\\q\"}"));
+    }
+
     // ---- 契约对下游意味着什么 ----
 
     @Test

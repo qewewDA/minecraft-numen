@@ -187,4 +187,52 @@ class TraceRecorderTest {
             }
         }
     }
+
+    @Test
+    void concurrentWritesRollSegmentsWithExactCounts(@TempDir Path dir) throws Exception {
+        int perSegment = 10;
+        int threads = 8;
+        int perThread = 25;
+        int total = threads * perThread;
+        TraceRecorder trace = new TraceRecorder(dir, io(), UUID.randomUUID(), perSegment);
+        java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(threads);
+        java.util.List<Thread> workers = new java.util.ArrayList<>();
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+
+        for (int t = 0; t < threads; t++) {
+            final int worker = t;
+            Thread thread = new Thread(() -> {
+                try {
+                    start.await();
+                    for (int i = 0; i < perThread; i++) {
+                        trace.on(new LoopEvent.TurnStarted(worker, false));
+                        trace.on(new LoopEvent.ModelUsed(new com.dwinovo.numen.api.agent.provider.Usage(i, 1, 0, 0),
+                                LoopEvent.Purpose.TURN));
+                        trace.on(new LoopEvent.AssistantMessage(worker, new AssistantTurn("",
+                                List.of(new LlmToolCall("c" + i, "Lua", "{}")), null)));
+                        trace.turn(worker, i + 1, new JsonObject());
+                    }
+                } catch (Throwable e) {
+                    failure.compareAndSet(null, e);
+                }
+            });
+            workers.add(thread);
+            thread.start();
+        }
+        for (Thread thread : workers) {
+            thread.join(10_000L);
+            assertFalse(thread.isAlive(), "worker thread did not finish");
+        }
+        assertEquals(null, failure.get(), () -> "worker failed: " + failure.get());
+
+        int expectedSegments = total / perSegment;
+        int counted = 0;
+        for (int s = 1; s <= expectedSegments; s++) {
+            List<AppendLog.Record> records = segment(dir, trace.session(), s);
+            assertEquals(perSegment, records.size(), "segment " + s + " count mismatch");
+            counted += records.size();
+        }
+        assertEquals(0, segment(dir, trace.session(), expectedSegments + 1).size());
+        assertEquals(total, counted);
+    }
 }

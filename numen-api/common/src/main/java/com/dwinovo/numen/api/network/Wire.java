@@ -114,22 +114,26 @@ public enum Wire {
         return buf.readUtf(MESSAGE_BYTES);
     }
 
-    /** 读一个最多 {@code max} 项的列表:声明的项数超过上限就当场拒收,不替发来的人预留那么多。 */
+    /** 读一个最多 {@code max} 项的列表:声明的项数为负或超过上限就当场拒收,不替发来的人预留那么多。 */
     public static <T> List<T> readList(FriendlyByteBuf buf, int max, Function<FriendlyByteBuf, T> element) {
         return buf.readCollection(n -> {
-            if (n > max) {
-                throw new DecoderException("a list of " + n + " items, more than the " + max + " this field carries");
+            if (n < 0 || n > max) {
+                throw new DecoderException(n < 0
+                        ? "a list of " + n + " items, which is negative"
+                        : "a list of " + n + " items, more than the " + max + " this field carries");
             }
             return new ArrayList<>(n);
         }, element::apply);
     }
 
-    /** 读一个最多 {@code max} 项的映射,项的先后照写的时候;声明的项数超过上限同样当场拒收。 */
+    /** 读一个最多 {@code max} 项的映射,项的先后照写的时候;声明的项数为负或超过上限同样当场拒收。 */
     public static <K, V> Map<K, V> readMap(FriendlyByteBuf buf, int max, Function<FriendlyByteBuf, K> key,
                                            Function<FriendlyByteBuf, V> value) {
         return buf.readMap(n -> {
-            if (n > max) {
-                throw new DecoderException("a map of " + n + " entries, more than the " + max + " this field carries");
+            if (n < 0 || n > max) {
+                throw new DecoderException(n < 0
+                        ? "a map of " + n + " entries, which is negative"
+                        : "a map of " + n + " entries, more than the " + max + " this field carries");
             }
             return new LinkedHashMap<>(n);
         }, key::apply, value::apply);

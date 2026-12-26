@@ -22,8 +22,13 @@ import net.minecraft.core.BlockPos;
  */
 public abstract class InReachTask<R extends TaskRecord<V>, V> extends AbstractCompanionTask<R, V> {
 
+    /** 追赶移动目标时允许连续重走的最大次数,防止无限追逐耗尽父任务时长。 */
+    static final int MAX_CHASE_REWALKS = 8;
+
     /** 这一次走路开始时她站的那一格;没在走是 null。走完了还在原地、还是够不着,就不再走了。 */
     private BlockPos walkStart;
+    /** 连续重走仍未够得着的次数。 */
+    private int chaseRewalks;
 
     protected InReachTask(NumenPlayer player, R record) {
         super(player, record);
@@ -42,6 +47,7 @@ public abstract class InReachTask<R extends TaskRecord<V>, V> extends AbstractCo
     protected final TaskState onTick() {
         if (walkStart == null) {
             if (reached()) {
+                chaseRewalks = 0;
                 return act();
             }
             // 身体还没站稳(刚落地、跳在半空)时判不了够不够得着:等它站稳,不拿半空里的一刻下"够不着"的结论
@@ -64,6 +70,13 @@ public abstract class InReachTask<R extends TaskRecord<V>, V> extends AbstractCo
         if (Feet.cell(player).equals(from) && !reached()) {
             fail("I walked to where " + approach().words() + " is and it is still out of my reach from here",
                     FailureType.OUT_OF_REACH);
+            return TaskState.FAILED;
+        }
+        if (reached()) {
+            chaseRewalks = 0;
+        } else if (++chaseRewalks >= MAX_CHASE_REWALKS) {
+            fail("I kept walking toward " + approach().words() + " (" + chaseRewalks
+                    + " tries) and it stayed out of my reach", FailureType.OUT_OF_REACH);
             return TaskState.FAILED;
         }
         return TaskState.RUNNING;

@@ -69,6 +69,7 @@ public final class Avatar {
             group(f, m, x, y, size);
             return;
         }
+        if (m.faces().isEmpty()) return;
         IDrawSurface s = f.surface();
         PanelPalette pal = f.pal();
         // 离线的头发灰变淡走 480(.av>img 的 filter 与 opacity),等你的圈走 320,小点弹簧放大走 480
@@ -98,6 +99,7 @@ public final class Avatar {
             group(f, m, x, y, size);
             return;
         }
+        if (m.faces().isEmpty()) return;
         m.faces().get(0).head(f.surface(), key, m.busy(), null, f.now(), x, y, size, m.online() ? 0xFFFFFFFF : OFFLINE_TINT);
     }
 

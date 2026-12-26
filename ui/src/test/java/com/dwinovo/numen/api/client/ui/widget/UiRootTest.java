@@ -109,4 +109,89 @@ class UiRootTest {
         root.mouseClicked(200, 200, 0);
         assertEquals(1, lost.get());
     }
+    @Test
+    void hiddenFocusedFieldsDoNotReceiveKeyboardInput() {
+        UiRoot root = new UiRoot();
+        TextField field = root.add(new TextField("draft", s -> {}));
+        root.requestFocus(field);
+        field.setVisible(false);
+        assertFalse(root.charTyped('x'));
+        assertFalse(root.keyPressed(KeyCodes.BACKSPACE, 0));
+        assertEquals("draft", field.value());
+    }
+
+    @Test
+    void disabledFocusedFieldsDoNotReceiveKeyboardInput() {
+        UiRoot root = new UiRoot();
+        TextField field = root.add(new TextField("draft", s -> {}));
+        root.requestFocus(field);
+        field.setEnabled(false);
+        assertFalse(root.charTyped('x'));
+        assertFalse(root.keyPressed(KeyCodes.BACKSPACE, 0));
+        assertEquals("draft", field.value());
+    }
+
+    @Test
+    void clearDoesNotHideReusableWidgets() {
+        UiRoot root = new UiRoot();
+        Label label = root.add(new Label("notice", Label.Role.PRIMARY));
+        label.setBounds(0, 0, 100, 9);
+        root.clear();
+        root.add(label);
+        WidgetTestSupport.FakeSurface surface = new WidgetTestSupport.FakeSurface();
+        root.render(surface, WidgetTestSupport.C, 0, 0, 0);
+        assertTrue(surface.texts.contains("notice"));
+    }
+
+    @Test
+    void rightClickDoesNotTakeTextFieldFocus() {
+        UiRoot root = new UiRoot();
+        TextField field = root.add(new TextField("", s -> {}));
+        field.setBounds(0, 0, 50, 14);
+        assertFalse(root.mouseClicked(5, 5, 1));
+        assertNull(root.focusedWidget());
+    }
+
+    @Test
+    void openOverlayUnfocusesClosesPreviousAndClearNotifiesOverlay() {
+        UiRoot root = new UiRoot();
+        TextField field = root.add(new TextField("", s -> {}));
+        root.requestFocus(field);
+        AtomicInteger closed1 = new AtomicInteger();
+        AtomicInteger closed2 = new AtomicInteger();
+        UiRoot.Overlay o1 = new UiRoot.Overlay() {
+            @Override public void renderOverlay(com.dwinovo.numen.api.client.ui.IDrawSurface s,
+                    com.dwinovo.numen.api.client.ui.NumenTheme.Colors c, int mx, int my, long now) {}
+            @Override public boolean overlayClicked(double mx, double my, int button) { return true; }
+            @Override public void closeOverlay() { closed1.incrementAndGet(); }
+        };
+        UiRoot.Overlay o2 = new UiRoot.Overlay() {
+            @Override public void renderOverlay(com.dwinovo.numen.api.client.ui.IDrawSurface s,
+                    com.dwinovo.numen.api.client.ui.NumenTheme.Colors c, int mx, int my, long now) {}
+            @Override public boolean overlayClicked(double mx, double my, int button) { return true; }
+            @Override public void closeOverlay() { closed2.incrementAndGet(); }
+        };
+        root.openOverlay(o1);
+        assertNull(root.focusedWidget());
+        root.openOverlay(o2);
+        assertEquals(1, closed1.get());
+        assertEquals(0, closed2.get());
+        root.closeOverlay(null);
+        assertTrue(root.hasOverlay());
+        assertFalse(root.mouseDragged(0, 0, 1, 1));
+        root.clear();
+        assertEquals(1, closed2.get());
+        assertFalse(root.hasOverlay());
+    }
+
+    @Test
+    void clickCallbackRequestFocusOnNonFocusableButtonIsPreserved() {
+        UiRoot root = new UiRoot();
+        TextField field = root.add(new TextField("", s -> {}));
+        field.setBounds(0, 0, 50, 14);
+        Button btn = root.add(new Button("focus", Button.Style.NORMAL, () -> root.requestFocus(field)));
+        btn.setBounds(0, 20, 50, 14);
+        root.mouseClicked(5, 25, 0);
+        assertTrue(field.isFocused());
+    }
 }

@@ -2,6 +2,7 @@ package com.dwinovo.numen.api.seat;
 
 import com.dwinovo.numen.api.task.Schedule;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import java.util.ArrayList;
@@ -17,15 +18,23 @@ import java.util.List;
  * @param memory       她记忆的索引,不带正文;客户端的索引以它为准
  * @param schedules    她的主人给她定的日程;客户端面板上的那份以它为准
  * @param unreadContacts 她有几段聊天有没读的话,队列里已经等着一条指针的不算(那一段马上就读到)
+ * @param queueLastSeq 服务端队列已发出的最后一个编号;旧端未提供时为 {@code -1}
  */
 public record Opened(long generation, String catalog, ConversationOpened conversation, List<SeatEvent> queue,
                      List<com.dwinovo.numen.api.agent.memory.NoteBook.Header> memory,
-                     List<Schedule> schedules, int unreadContacts) {
+                     List<Schedule> schedules, int unreadContacts, long queueLastSeq) {
 
     public Opened {
         queue = List.copyOf(queue);
         memory = List.copyOf(memory);
         schedules = List.copyOf(schedules);
+    }
+
+    /** 兼容旧端/旧调用方的 7 参构造器:未提供 {@code queueLastSeq} 时记为 {@code -1L}。 */
+    public Opened(long generation, String catalog, ConversationOpened conversation, List<SeatEvent> queue,
+                  List<com.dwinovo.numen.api.agent.memory.NoteBook.Header> memory,
+                  List<Schedule> schedules, int unreadContacts) {
+        this(generation, catalog, conversation, queue, memory, schedules, unreadContacts, -1L);
     }
 
     JsonObject toJson() {
@@ -41,6 +50,7 @@ public record Opened(long generation, String catalog, ConversationOpened convers
         o.add("memory", index);
         o.add("schedules", HerSchedules.toJson(schedules));
         o.addProperty("unread_contacts", unreadContacts);
+        o.addProperty("queue_last_seq", queueLastSeq);
         return o;
     }
 
@@ -51,6 +61,22 @@ public record Opened(long generation, String catalog, ConversationOpened convers
         o.getAsJsonArray("memory").forEach(h -> index.add(HerMemory.headerOf(h.getAsJsonObject())));
         return new Opened(o.get("generation").getAsLong(), o.get("catalog").getAsString(),
                 ConversationOpened.fromJson(o.getAsJsonObject("conversation")), events, index,
-                HerSchedules.listFrom(o.getAsJsonArray("schedules")), o.get("unread_contacts").getAsInt());
+                HerSchedules.listFrom(o.getAsJsonArray("schedules")), o.get("unread_contacts").getAsInt(),
+                queueLastSeq(o));
+    }
+
+    private static long queueLastSeq(JsonObject o) {
+        if (!o.has("queue_last_seq")) {
+            return -1L;
+        }
+        JsonElement el = o.get("queue_last_seq");
+        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isNumber()) {
+            return -1L;
+        }
+        try {
+            return el.getAsLong();
+        } catch (NumberFormatException bad) {
+            return -1L;
+        }
     }
 }

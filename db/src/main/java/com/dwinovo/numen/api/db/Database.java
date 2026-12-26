@@ -77,15 +77,29 @@ public final class Database {
     public <T> CompletableFuture<T> read(Function<Reads, T> work) {
         return submit(() -> {
             requireOpen();
+            T result;
             try {
+                result = work.apply(new Session(connection).reading());
+            } catch (Throwable t) {
                 try {
-                    return work.apply(new Session(connection).reading());
-                } finally {
                     connection.rollback();
+                } catch (Throwable rollbackFailed) {
+                    t.addSuppressed(rollbackFailed);
                 }
-            } catch (SQLException | RuntimeException e) {
-                throw new StoreException("read failed", e);
+                if (t instanceof Error error) {
+                    throw error;
+                }
+                throw new StoreException("read failed", t);
             }
+            try {
+                connection.rollback();
+            } catch (Throwable rollbackFailed) {
+                if (rollbackFailed instanceof Error error) {
+                    throw error;
+                }
+                throw new StoreException("read failed", rollbackFailed);
+            }
+            return result;
         });
     }
 
@@ -153,29 +167,37 @@ public final class Database {
         try {
             result = work.apply(session);
             connection.commit();
-        } catch (SQLException | RuntimeException e) {
+        } catch (Throwable t) {
             try {
                 connection.rollback();
-            } catch (SQLException rollbackFailed) {
-                e.addSuppressed(rollbackFailed);
+            } catch (Throwable rollbackFailed) {
+                t.addSuppressed(rollbackFailed);
             }
-            throw new StoreException(what + " failed and was rolled back", e);
+            if (t instanceof Error error) {
+                throw error;
+            }
+            throw new StoreException(what + " failed and was rolled back", t);
         }
         // 回调一个不落地跑完:库里已经有了这次改动,哪个副本没换上就和库对不上,所以前一个抛了也不拦后面的
-        StoreException callbackFailed = null;
+        Throwable callbackFailed = null;
         for (Runnable callback : session.afterCommitCallbacks()) {
             try {
                 callback.run();
-            } catch (RuntimeException e) {
+            } catch (Throwable t) {
                 if (callbackFailed == null) {
-                    callbackFailed = new StoreException(what + " was committed, but an afterCommit callback failed", e);
+                    callbackFailed = t instanceof Error error
+                            ? error
+                            : new StoreException(what + " was committed, but an afterCommit callback failed", t);
                 } else {
-                    callbackFailed.addSuppressed(e);
+                    callbackFailed.addSuppressed(t);
                 }
             }
         }
         if (callbackFailed != null) {
-            throw callbackFailed;
+            if (callbackFailed instanceof Error error) {
+                throw error;
+            }
+            throw (StoreException) callbackFailed;
         }
         return result;
     }

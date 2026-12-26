@@ -32,7 +32,7 @@ public final class Toggle extends Widget {
     @Override
     public void render(IDrawSurface s, NumenTheme.Colors c, int mouseX, int mouseY, long nowMs) {
         // 帧间隔归一化的趋近(约 60fps 每帧 0.35 的速率)。
-        float speed = lastFrameMs < 0 ? 1f : Math.min(1f, (nowMs - lastFrameMs) / 16f * 0.35f);
+        float speed = lastFrameMs < 0 ? 1f : Math.min(1f, Math.max(0L, nowMs - lastFrameMs) / 16f * 0.35f);
         lastFrameMs = nowMs;
         knobPos = Animation.lerpTo(knobPos, on ? 1f : 0f, speed, 0.01f);
 

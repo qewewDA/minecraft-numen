@@ -93,6 +93,29 @@ class MemorySeatTest {
 
     @ParameterizedTest
     @EnumSource(Engine.class)
+    void aCorrectedHabitSurvivesRestartAndCanBeForgotten(Engine engine) throws Exception {
+        wire(engine);
+        get(client.open(HER));
+        var before = new NoteBook.Note("progress", "经常报进度", "habit", 2, "第一次试用");
+        var after = new NoteBook.Note("progress", "仅在完工时报告", "habit", 4, "主人明确更正");
+        var wish = new NoteBook.Note("wheat", "喜欢种小麦", "owner", 3, "");
+        client.putMemory(HER, before);
+        client.putMemory(HER, wish);
+        client.putMemory(HER, after);
+        get(client.open(HER));
+        seats.clear();
+        world.restart();
+        seats = new Seats(world, THREADS);
+        SeatClient back = SeatPipe.connect(seats, OWNER, Runnable::run, THREADS).client();
+        assertEquals(List.of(after.header(), wish.header()), get(back.open(HER)).memory());
+        assertEquals(after, get(back.getMemory(HER, "progress")));
+        back.forgetMemory(HER, "progress");
+        assertEquals(List.of(wish.header()), get(back.open(HER)).memory());
+        assertNull(get(back.getMemory(HER, "progress")));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
     void theMemoriesStayOnTheSameDatabaseFileAcrossARestart(Engine engine) throws Exception {
         wire(engine);
         get(client.open(HER));

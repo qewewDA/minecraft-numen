@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,13 +45,20 @@ public final class JsonValues {
         }
     }
 
+    private static final int MAX_DEPTH = 64;
+    private static final int MAX_NODES = 65_536;
+
     /**
      * 一个脚本的值写成 JSON,{@link #toJava} 读回来是同一个值:表是对象、列表是数组、nil 是 JSON null;{@link Folded} 收起来的字段放进
      * {@link #FOLDED} 下。
      *
-     * @throws IllegalArgumentException 不是脚本的值(Java 对象、函数)
+     * @throws IllegalArgumentException 不是脚本的值(Java 对象、函数),或存在循环/嵌套过深/展开超过节点预算
      */
     public static JsonElement toJson(Object value) {
+        return toJson(value, new IdentityHashMap<>(), 0, new int[1]);
+    }
+
+    private static JsonElement toJson(Object value, IdentityHashMap<Object, Boolean> visiting, int depth, int[] nodes) {
         if (value == null) {
             return com.google.gson.JsonNull.INSTANCE;
         } else if (value instanceof String s) {
@@ -60,19 +68,53 @@ public final class JsonValues {
         } else if (value instanceof Number n) {
             return new JsonPrimitive(n);
         } else if (value instanceof List<?> list) {
-            JsonArray array = new JsonArray();
-            list.forEach(v -> array.add(toJson(v)));
-            return array;
+            enter(list, visiting, depth, nodes);
+            try {
+                JsonArray array = new JsonArray();
+                for (Object v : list) {
+                    array.add(toJson(v, visiting, depth + 1, nodes));
+                }
+                return array;
+            } finally {
+                visiting.remove(list);
+            }
         } else if (value instanceof Folded folded) {
-            JsonObject o = (JsonObject) toJson(new LinkedHashMap<>(folded));
-            o.add(FOLDED, toJson(folded.folded()));
-            return o;
+            enter(folded, visiting, depth, nodes);
+            try {
+                JsonObject o = new JsonObject();
+                for (Map.Entry<String, Object> e : folded.entrySet()) {
+                    o.add(String.valueOf(e.getKey()), toJson(e.getValue(), visiting, depth + 1, nodes));
+                }
+                o.add(FOLDED, toJson(folded.folded(), visiting, depth + 1, nodes));
+                return o;
+            } finally {
+                visiting.remove(folded);
+            }
         } else if (value instanceof Map<?, ?> map) {
-            JsonObject o = new JsonObject();
-            map.forEach((k, v) -> o.add(String.valueOf(k), toJson(v)));
-            return o;
+            enter(map, visiting, depth, nodes);
+            try {
+                JsonObject o = new JsonObject();
+                for (Map.Entry<?, ?> e : map.entrySet()) {
+                    o.add(String.valueOf(e.getKey()), toJson(e.getValue(), visiting, depth + 1, nodes));
+                }
+                return o;
+            } finally {
+                visiting.remove(map);
+            }
         } else {
             throw new IllegalArgumentException("not a script value: " + value.getClass().getName());
+        }
+    }
+
+    private static void enter(Object container, IdentityHashMap<Object, Boolean> visiting, int depth, int[] nodes) {
+        if (depth >= MAX_DEPTH) {
+            throw new IllegalArgumentException("value nesting too deep (max " + MAX_DEPTH + ")");
+        }
+        if (++nodes[0] > MAX_NODES) {
+            throw new IllegalArgumentException("value expansion exceeded node limit (" + MAX_NODES + ")");
+        }
+        if (visiting.put(container, Boolean.TRUE) != null) {
+            throw new IllegalArgumentException("cannot convert cyclic value to JSON");
         }
     }
 

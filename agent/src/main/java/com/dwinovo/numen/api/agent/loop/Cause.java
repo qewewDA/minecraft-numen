@@ -44,6 +44,15 @@ public record Cause(String code, List<String> args) {
     /** 服务商说账户的余额或额度用完了({@link QuotaExhausted}):原话同其余 {@code llm.*}。 */
     public static final String QUOTA_EXHAUSTED = "llm.quota_exhausted";
 
+    // ---- 本地执行边界。技术提示不带档案或调用参数 ----
+    public static final String TOOL_CYCLE = "local.tool_cycle";
+    public static final String REPEATED_ACTION = "local.repeated_action";
+    public static final String ESTIMATED_LIMIT = "local.estimated_limit";
+    public static final String DAILY_LIMIT = "local.daily_limit";
+    public static final String RUN_LIMIT = "local.run_limit";
+    public static final String GOAL_LIMIT = "local.goal_limit";
+    public static final String POLICY_ERROR = "local.policy_error";
+
     // ---- 发不了请求(停在 BLOCKED) ----
     public static final String UNBOUND = "endpoint.unbound";
     public static final String NO_KEY = "endpoint.no_key";
@@ -128,6 +137,13 @@ public record Cause(String code, List<String> args) {
             case STREAM_FAILED -> "the reply broke off midway: " + arg(0);
             case CONTEXT_OVERFLOW -> "the context exceeds the model's window";
             case QUOTA_EXHAUSTED -> "the account has run out of balance or quota";
+            case TOOL_CYCLE -> "unchanged failures or documentation lookups repeated three times. Recheck the prerequisite before resuming";
+            case REPEATED_ACTION -> "the same action failed repeatedly. Check the missing prerequisite or ask the owner before trying again";
+            case ESTIMATED_LIMIT -> "estimated request exceeds the remaining local token budget";
+            case DAILY_LIMIT -> "the local daily token budget is spent";
+            case RUN_LIMIT -> "the local token budget for this run is spent";
+            case GOAL_LIMIT -> "the local token budget for this goal is spent";
+            case POLICY_ERROR -> "the local model policy or its usage file could not be read";
             case UNBOUND -> "no model profile is bound";
             case NO_KEY -> "the model profile has no API key";
             case NO_URL -> "the model profile has no address";

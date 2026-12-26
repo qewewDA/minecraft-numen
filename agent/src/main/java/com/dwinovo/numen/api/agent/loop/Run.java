@@ -22,12 +22,45 @@ final class Run {
      * 重试接着上一次的值——失败的那次同样没回上主人的话。
      */
     boolean ownerSpoke;
+    /** 这批工具有失败,或收到后台任务的结局。重试仍要重规划,模型真正答复后清零。 */
+    boolean replan;
     /** 这条链已经为一次失败重试过。模型回了话就清掉:之后再失败,又有一次重试。 */
     boolean retried;
     /** 这条链已经为一次"上下文超长"整理过并重试了。模型回了话就清掉。 */
     boolean overflowRecovered;
     /** 这次 run 的第几次模型调用,只增不减;重试也接着数。 */
     int turnNo;
+    /** 这批输入所用的新 token，含自动整理。网络重试不重置消耗和失败记录。 */
+    long spent;
+    String failedTool;
+    String failedArguments;
+    int streak;
+    ToolCycle cycle = new ToolCycle();
+
+    void addUsage(com.dwinovo.numen.api.agent.provider.Usage usage) {
+        if (usage != null) spent = ModelPolicy.addFresh(spent, usage);
+    }
+
+    void resetFailures() {
+        failedTool = null;
+        failedArguments = null;
+        streak = 0;
+    }
+
+    void result(com.dwinovo.numen.api.agent.provider.LlmToolCall call, boolean failed) {
+        if (!failed) {
+            resetFailures();
+            return;
+        }
+        String args = call.arguments() == null ? "" : call.arguments().strip();
+        if (call.name().equals(failedTool) && args.equals(failedArguments)) {
+            streak++;
+        } else {
+            failedTool = call.name();
+            failedArguments = args;
+            streak = 1;
+        }
+    }
 
     Run(long id, boolean control, boolean retried, boolean ownerSpoke) {
         this.id = id;

@@ -4,9 +4,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.Property;
 
 /**
@@ -87,19 +85,7 @@ public final class BuildStates {
      * "门盖掉哪两格"共用这一处。
      */
     public static BlockPos otherHalfOf(BlockPos pos, BlockState state) {
-        if (state == null) {
-            return null;
-        }
-        if (state.hasProperty(BlockStateProperties.BED_PART)
-                && state.getValue(BlockStateProperties.BED_PART) == BedPart.FOOT
-                && state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
-            return pos.relative(state.getValue(BlockStateProperties.HORIZONTAL_FACING));
-        }
-        if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
-                && state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER) {
-            return pos.above();
-        }
-        return null;
+        return com.dwinovo.numen.api.entity.BlockWriter.otherHalfOf(pos, state);
     }
 
     /**

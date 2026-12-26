@@ -6,7 +6,6 @@ import net.minecraft.locale.Language;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * 把车万女仆的模型目录整理成<b>人能读的样子</b>再交给大模型。
@@ -94,7 +93,8 @@ public final class MaidCatalog {
             if (list.isEmpty()) continue;
             List<String> samples = new ArrayList<>();
             for (int i = 0; i < Math.min(SAMPLES, list.size()); i++) {
-                samples.add(display(list.get(i).getName()));
+                String name = display(list.get(i).getName());
+                samples.add(name == null ? list.get(i).getModelId().toString() : name);
             }
             out.add(new SkinApi.Pack(display(pack.getPackName()), list.size(), samples));
         }
@@ -103,12 +103,13 @@ public final class MaidCatalog {
 
     /** 按关键词找,名字、id 与包名都匹配。 */
     public static List<SkinApi.Model> search(String query) {
-        String q = query.toLowerCase(Locale.ROOT);
+        String q = ModelNames.key(query);
+        if (q.isEmpty()) return List.of();
         List<SkinApi.Model> hits = new ArrayList<>();
         for (SkinApi.Model e : all()) {
-            boolean m = e.id().toLowerCase(Locale.ROOT).contains(q)
-                    || (e.name() != null && e.name().toLowerCase(Locale.ROOT).contains(q))
-                    || (e.pack() != null && e.pack().toLowerCase(Locale.ROOT).contains(q));
+            boolean m = ModelNames.key(e.id()).contains(q)
+                    || ModelNames.key(e.name()).contains(q)
+                    || ModelNames.key(e.pack()).contains(q);
             if (m) hits.add(e);
         }
         return hits;

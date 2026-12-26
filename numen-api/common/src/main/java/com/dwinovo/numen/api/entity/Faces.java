@@ -89,12 +89,7 @@ public final class Faces {
         boolean positive = face.getAxisDirection() == Direction.AxisDirection.POSITIVE;
         if (shape.isEmpty() || shape == Shapes.block()) {
             // 整块的轮廓就是单位方块,面心在 (面所在的一格边界, 0.5, 0.5);不为它列盒子
-            double flat = positive ? 1.0 : 0.0;
-            return switch (axis) {
-                case X -> new Vec3(flat + block.getX(), 0.5 + block.getY(), 0.5 + block.getZ());
-                case Y -> new Vec3(0.5 + block.getX(), flat + block.getY(), 0.5 + block.getZ());
-                case Z -> new Vec3(0.5 + block.getX(), 0.5 + block.getY(), flat + block.getZ());
-            };
+            return faceCenter(block, axis, positive ? 1.0 : 0.0);
         }
         double plane = positive ? shape.max(axis) : shape.min(axis);
         AABB best = null;
@@ -110,6 +105,10 @@ public final class Faces {
                 bestArea = area;
             }
         }
+        if (best == null) {
+            // 自定义轮廓若 min/max 与盒子边界不一致,回落到该面的中心,避免 NPE
+            return faceCenter(block, axis, positive ? 1.0 : 0.0);
+        }
         Vec3 center = best.getCenter();
         Vec3 onFace = switch (axis) {
             case X -> new Vec3(plane, center.y, center.z);
@@ -117,6 +116,14 @@ public final class Faces {
             case Z -> new Vec3(center.x, center.y, plane);
         };
         return onFace.add(block.getX(), block.getY(), block.getZ());
+    }
+
+    private static Vec3 faceCenter(BlockPos block, Direction.Axis axis, double flat) {
+        return switch (axis) {
+            case X -> new Vec3(flat + block.getX(), 0.5 + block.getY(), 0.5 + block.getZ());
+            case Y -> new Vec3(0.5 + block.getX(), flat + block.getY(), 0.5 + block.getZ());
+            case Z -> new Vec3(0.5 + block.getX(), 0.5 + block.getY(), flat + block.getZ());
+        };
     }
 
     private static double faceArea(AABB box, Direction.Axis axis) {

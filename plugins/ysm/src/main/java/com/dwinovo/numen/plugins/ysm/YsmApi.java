@@ -72,6 +72,34 @@ public final class YsmApi {
                 look == null ? List.of() : ysm.textures(her, look.model()), ysm.models(her));
     }
 
+    public record Search(@Doc("Part of a model id. Case is ignored.") String query,
+                         @Doc("Results to skip.") @Omitted("0") Optional<Integer> offset) {}
+
+    public record Matches(List<String> models, int total, @Doc("Pass as offset to continue.") Optional<Integer> next) {}
+
+    @Fn("Find model ids in YSM's own list without sending the whole collection. Up to 32 matches per page.")
+    @Example("ysm.find_models(\"alex\")")
+    @Example("ysm.find_models(\"alex\", {offset = 32})")
+    @Note("Read-only. Switching still requires the exact id and the owner's YSM authorization.")
+    @SeeAlso({"ysm.models", "ysm.switch_model"})
+    public static Matches findModels(ServerCall call, Search args) {
+        int offset = args.offset().orElse(0);
+        if (offset < 0 || key(args.query()).isEmpty()) {
+            throw new ApiError(ErrorKind.BAD_ARGUMENT, "Give a nonblank model id fragment and a nonnegative offset.", null);
+        }
+        return page(ysm.models(call.onHer()), args.query(), offset);
+    }
+
+    static Matches page(List<String> ids, String query, int offset) {
+        String fragment = key(query);
+        List<String> hits = ids.stream().filter(id -> key(id).contains(fragment))
+                .distinct().sorted().toList();
+        int start = Math.min(offset, hits.size());
+        int end = start + Math.min(32, hits.size() - start);
+        return new Matches(List.copyOf(hits.subList(start, end)), hits.size(),
+                end < hits.size() ? Optional.of(end) : Optional.empty());
+    }
+
     /** 换成哪身。 */
     public record Switch(@Doc("The model to switch to: a model id exactly as ysm.models lists it.") String model,
                          @Doc("Which of the model's textures to wear: a texture id from the textures "
@@ -151,5 +179,32 @@ public final class YsmApi {
         } else {
             emotes.play(call.her(), her, animation);
         }
+    }
+
+    private static String key(String text) {
+        return java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
+                .strip().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    public record Textures(@Doc("An exact model id from ysm.find_models.") String model,
+                           @Doc("Texture id fragment.") @Omitted("any texture") Optional<String> search,
+                           @Doc("Matches already seen.") @Omitted("0") Optional<Integer> offset) {}
+
+    public record TexturePage(List<String> textures, int total, Optional<Integer> next) {}
+
+    @Fn("List up to 32 texture ids for a known YSM model before switching. Does not change your model.")
+    @Example("ysm.find_textures('misc/1_alex')")
+    @Example("ysm.find_textures('misc/1_alex', {search='blue', offset=0})")
+    @Note("Read-only. YSM still decides whether a model is available to the owner.")
+    @SeeAlso({"ysm.find_models", "ysm.switch_model"})
+    public static TexturePage findTextures(ServerCall call, Textures args) {
+        int offset = args.offset().orElse(0);
+        if (offset < 0) throw new ApiError(ErrorKind.BAD_ARGUMENT, "Give a nonnegative offset.", null);
+        OnHer her = call.onHer();
+        if (!ysm.models(her).contains(args.model())) {
+            throw new ApiError(ErrorKind.NOT_FOUND, "Use an exact id from ysm.find_models.", null);
+        }
+        var hits = page(ysm.textures(her, args.model()), args.search().orElse(""), offset);
+        return new TexturePage(hits.models(), hits.total(), hits.next());
     }
 }

@@ -7,6 +7,11 @@ final class Layers {
 
     private Layers() {}
 
+    // 围绕竖轴旋转和镜像都不改变 y。用 long 计算世界坐标的差，避免跨过整型边界。
+    static int clippedIndex(long worldY, long bottom, int height) {
+        return (int) Math.max(0L, Math.min((long) height, worldY - bottom));
+    }
+
     /**
      * 从最低一层起连着取,总格数不超过 {@code max} 的最多层数。
      *

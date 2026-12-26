@@ -126,7 +126,16 @@ public final class ProfilePane {
      * @param title 这一组上面的名字;没有是 null
      * @param note  这一组下面一段淡字的说明;没有是 null
      */
-    public record Group(String title, List<Item> items, String note) implements Section {}
+    /** 北向上，横纵坐标范围 [-1, 1]，原点在图心。 */
+    public record Marker(double x, double z, Kind kind) {
+        public enum Kind { COMPANION, TASK, STOCK }
+    }
+
+    public record Group(String title, List<Item> items, String note, List<Marker> markers) implements Section {
+        public Group(String title, List<Item> items, String note) {
+            this(title, items, note, List.of());
+        }
+    }
 
     /**
      * @param key      这是谁的面板:头的动作、"模型"那行的换字过渡按它记
@@ -323,6 +332,25 @@ public final class ProfilePane {
                 y += heights[i];
             }
             f.popClip();
+        }
+        if (!g.markers().isEmpty()) {
+            y += 5;
+            int size = Math.min(w, 84), radius = size / 2 - 5;
+            int cx = x + w / 2, cz = y + size / 2;
+            s.roundRect(cx - size / 2f, y, size, size, 4f, pal.s1(), pal.hair(), f.hairline());
+            s.roundRect(cx - radius, cz, radius * 2, f.hairline(), 0f, pal.text3(), 0, 0f);
+            s.roundRect(cx, cz - radius, f.hairline(), radius * 2, 0f, pal.text3(), 0, 0f);
+            for (var mark : g.markers()) {
+                int mx = cx + (int) Math.round(radius * mark.x());
+                int mz = cz + (int) Math.round(radius * mark.z());
+                switch (mark.kind()) {
+                    case COMPANION -> s.roundRect(mx - 3, mz - 3, 7, 7, 3.5f, 0, pal.accent(), 1.5f);
+                    case TASK -> s.roundRect(mx - 4, mz - 4, 9, 9, 1f, 0, pal.text(), 1f);
+                    case STOCK -> s.roundRect(mx - 2, mz - 2, 5, 5, 0f, pal.accent(), 0, 0f);
+                }
+            }
+            s.roundRect(cx - 1, cz - 1, 3, 3, 1.5f, pal.text(), 0, 0f);
+            y += size;
         }
         if (g.note() != null) y += 5 + PageKit.paragraph(f, x + 3, y + 5, w - 6, g.note(), pal.text3());
         return y + 8;

@@ -35,16 +35,19 @@ final class SwitchTask implements Task {
     @Override
     public TaskState tick(NumenPlayer her) {
         String model = r.look.model();
+        String texture = r.look.texture();
         List<String> said = ysm.setModel(r.her, r.look);
         Ysm.Look now = ysm.readLook(her);
-        if (now != null && model.equals(now.model())) {
+        boolean textureOk = "-".equals(texture) || (now != null && texture.equals(now.texture()));
+        if (now != null && model.equals(now.model()) && textureOk) {
             // 换了模型,旧动作会在新模型上重放;真人换模型时 YSM 也是顺手停掉
             boolean stopped = emotes.isPlaying(her.getUUID()) && emotes.stop(her, r.her);
             outcome = "switched to " + model + (stopped ? "; the emote that was playing stopped" : "");
             return TaskState.SUCCESS;
         }
-        outcome = "could not switch to '" + model + "'. " + (said.isEmpty() ? "YSM gave no reason" : "YSM said: " + String.join(" ", said))
-                + "; still wearing " + (now == null ? "(unreadable)" : now.model());
+        outcome = "could not switch to '" + model + "' with texture '" + texture + "'. "
+                + (said.isEmpty() ? "YSM gave no reason" : "YSM said: " + String.join(" ", said))
+                + "; still wearing " + (now == null ? "(unreadable)" : now.model() + " (" + now.texture() + ")");
         return TaskState.FAILED;
     }
 

@@ -56,7 +56,8 @@ public final class EndpointResolver {
                 Compats.resolve(api, providerId, modelId, baseUrl, thinking, p.compat()),
                 new RequestOptions(p.temperature(), p.maxTokens(), p.thinking()),
                 p.reserveTokens() > 0 ? p.reserveTokens() : DEFAULT_RESERVE_TOKENS,
-                p.keepRecentTokens() > 0 ? p.keepRecentTokens() : DEFAULT_KEEP_RECENT_TOKENS);
+                p.keepRecentTokens() > 0 ? p.keepRecentTokens() : DEFAULT_KEEP_RECENT_TOKENS,
+                p.tokenSaver());
     }
 
     private static String nz(String s) {

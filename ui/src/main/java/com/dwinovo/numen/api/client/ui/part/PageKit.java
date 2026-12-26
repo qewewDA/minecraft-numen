@@ -84,7 +84,7 @@ public final class PageKit {
         tx += pw + 3;
         f.icon("right", tx, y + (HEAD_H - 8) / 2, 8, pal.text3(), 0f);
         tx += 8 + 3;
-        f.text("§l" + TextClip.fit(s, title, x + w - 8 - tx), tx, ty, pal.text());
+        f.text("§l" + TextClip.fitWithin(s, title, x + w - 8 - tx), tx, ty, pal.text());
         s.roundRect(x, y + HEAD_H - hp, w, hp, 0f, pal.hair(), 0, 0f);
         return HEAD_H;
     }
@@ -95,7 +95,7 @@ public final class PageKit {
      */
     public static int title(Frame f, int x, int y, int w, String title) {
         IDrawSurface s = f.surface();
-        f.text("§l" + TextClip.fit(s, title, w - 10 - 48), x + 10, NumenStyle.textTop(y, HEAD_H), f.pal().text());
+        f.text("§l" + TextClip.fitWithin(s, title, w - 10 - 48), x + 10, NumenStyle.textTop(y, HEAD_H), f.pal().text());
         s.roundRect(x, y + HEAD_H - f.hairline(), w, f.hairline(), 0f, f.pal().hair(), 0, 0f);
         return HEAD_H;
     }
@@ -143,15 +143,15 @@ public final class PageKit {
             right -= 6;
         }
         if (value != null && !value.isEmpty()) {
-            String v = TextClip.fit(s, value, Math.max(20, (right - ix) / 2));
+            String v = TextClip.fitWithin(s, value, Math.max(20, (right - ix) / 2));
             right -= s.textWidth(v);
             f.text(v, right, NumenStyle.textTop(y, h), pal.text2());
             right -= 6;
         }
         int room = Math.max(8, right - ix);
         int ly = NumenStyle.textTop(y, h, ds == null ? 1 : 2, LINE_H);
-        f.text(TextClip.fit(s, label, room), ix, ly, pal.text());
-        if (ds != null) f.text(TextClip.fit(s, ds, room), ix, ly + LINE_H, pal.text3());
+        f.text(TextClip.fitWithin(s, label, room), ix, ly, pal.text());
+        if (ds != null) f.text(TextClip.fitWithin(s, ds, room), ix, ly + LINE_H, pal.text3());
         f.hit(x, y, w, h, run);
         return h;
     }
@@ -169,8 +169,8 @@ public final class PageKit {
         if (label == null) return h;
         int lx = x + ROW_PAD_X, room = Math.max(8, x + w - ROW_PAD_X - tailW - (tailW > 0 ? 6 : 0) - lx);
         int ly = NumenStyle.textTop(y, h, ds == null ? 1 : 2, LINE_H);
-        f.text(TextClip.fit(s, label, room), lx, ly, pal.text());
-        if (ds != null) f.text(TextClip.fit(s, ds, room), lx, ly + LINE_H, pal.text3());
+        f.text(TextClip.fitWithin(s, label, room), lx, ly, pal.text());
+        if (ds != null) f.text(TextClip.fitWithin(s, ds, room), lx, ly + LINE_H, pal.text3());
         return h;
     }
 
@@ -194,7 +194,7 @@ public final class PageKit {
         ground(f, x, y, w, ROW_H, place, hv);
         int right = x + w - ROW_PAD_X - 10;
         f.icon("right", right, y + (ROW_H - 10) / 2, 10, pal.text3(), 90f * open);
-        f.text(TextClip.fit(s, label, Math.max(8, right - 6 - (x + ROW_PAD_X))), x + ROW_PAD_X, NumenStyle.textTop(y, ROW_H), pal.text());
+        f.text(TextClip.fitWithin(s, label, Math.max(8, right - 6 - (x + ROW_PAD_X))), x + ROW_PAD_X, NumenStyle.textTop(y, ROW_H), pal.text());
         f.hit(x, y, w, ROW_H, run);
         return ROW_H;
     }
@@ -216,8 +216,8 @@ public final class PageKit {
         }
         int tx = rx + 9 + 6, room = Math.max(8, x + w - ROW_PAD_X - tx);
         int ly = NumenStyle.textTop(y, h, ds == null ? 1 : 2, LINE_H);
-        f.text(TextClip.fit(s, label, room), tx, ly, pal.text());
-        if (ds != null) f.text(TextClip.fit(s, ds, room), tx, ly + LINE_H, pal.text3());
+        f.text(TextClip.fitWithin(s, label, room), tx, ly, pal.text());
+        if (ds != null) f.text(TextClip.fitWithin(s, ds, room), tx, ly + LINE_H, pal.text3());
         f.hit(x, y, w, h, run);
         return h;
     }
@@ -238,8 +238,8 @@ public final class PageKit {
         Toggle.paint(s, pal.s3(), pal.text(), pal.solid(), tx, y + (h - Toggle.H) / 2, knob, true);
         int lx = x + ROW_PAD_X + (lead > 0 ? lead + 6 : 0), room = Math.max(8, tx - 6 - lx);
         int ly = NumenStyle.textTop(y, h, ds == null ? 1 : 2, LINE_H);
-        f.text(TextClip.fit(s, label, room), lx, ly, pal.text());
-        if (ds != null) f.text(TextClip.fit(s, ds, room), lx, ly + LINE_H, pal.text3());
+        f.text(TextClip.fitWithin(s, label, room), lx, ly, pal.text());
+        if (ds != null) f.text(TextClip.fitWithin(s, ds, room), lx, ly + LINE_H, pal.text3());
         f.hit(x, y, w, h, run, tip);
         return h;
     }
@@ -263,7 +263,7 @@ public final class PageKit {
         // 置灰:选中那格的字退到次级色,其余不变
         Segmented.Inks inks = new Segmented.Inks(pal.s3(), pal.s2(), pal.text3(), live ? pal.text() : pal.text2(), pal.text2(), pal.text3());
         Segmented.paint(s, inks, tones, options, sx, sy, sw, Segmented.H, knob, hovered);
-        f.text(TextClip.fit(s, label, Math.max(8, sx - 6 - (x + ROW_PAD_X))), x + ROW_PAD_X, NumenStyle.textTop(y, h),
+        f.text(TextClip.fitWithin(s, label, Math.max(8, sx - 6 - (x + ROW_PAD_X))), x + ROW_PAD_X, NumenStyle.textTop(y, h),
                 live ? pal.text() : pal.text2());
         if (live) {
             for (int i = 0; i < options.size(); i++) {

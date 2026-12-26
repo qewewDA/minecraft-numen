@@ -55,7 +55,7 @@ public final class Markdown {
     private Markdown() {}
 
     public static Doc parse(String markdown) {
-        String source = markdown.replace("\r\n", "\n");
+        String source = markdown.replace("\r\n", "\n").replace('\r', '\n');
         String[] lines = source.split("\n", -1);
         List<Block> out = new ArrayList<>();
         for (Node n = PARSER.parse(source).getFirstChild(); n != null; n = n.getNext()) {

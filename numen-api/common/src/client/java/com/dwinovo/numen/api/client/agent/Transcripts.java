@@ -23,6 +23,7 @@ public final class Transcripts {
     /** 一个会话的时间线,和再往前翻的状态。 */
     private static final class Line {
         final List<Transcript.Entry> entries = new ArrayList<>();
+        List<Transcript.Entry> snapshot;
         final Set<String> ids = new HashSet<>();
         String cursor = "";
         boolean more = true;
@@ -38,10 +39,12 @@ public final class Transcripts {
         return lines.computeIfAbsent(conversation, id -> new Line());
     }
 
-    /** 这个会话已读到手的记录,从老到新。 */
+    /** 这个会话已读到手的记录,从老到新。只在收到新行之后才换快照,面板据此复用读过的结果。 */
     public List<Transcript.Entry> entries(String conversation) {
         Line line = lines.get(conversation);
-        return line == null ? List.of() : List.copyOf(line.entries);
+        if (line == null) return List.of();
+        if (line.snapshot == null) line.snapshot = List.copyOf(line.entries);
+        return line.snapshot;
     }
 
     /** 最新一页还没取过,也没在取:该去要了。 */
@@ -79,7 +82,7 @@ public final class Transcripts {
                 fresh.add(entry);
             }
         }
-        line.entries.addAll(0, fresh);
+        if (line.entries.addAll(0, fresh)) line.snapshot = null;
         line.cursor = cursor;
         line.more = more;
         line.loaded = true;
@@ -105,6 +108,7 @@ public final class Transcripts {
             }
             line.ids.add(row.id());
             line.entries.add(new Transcript.Entry(row.ts(), companion, row.msg(), row.id(), row.rows()));
+            line.snapshot = null;
         }
     }
 

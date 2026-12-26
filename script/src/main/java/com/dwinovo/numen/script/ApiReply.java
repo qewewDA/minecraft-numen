@@ -104,14 +104,16 @@ public final class ApiReply {
 
     /** 同 {@link #parse(String)},已经是 JSON 对象的。 */
     public static Parsed parse(JsonObject o) {
+        if (o == null) {
+            throw new IllegalArgumentException("not an API reply: null");
+        }
         JsonElement ok = o.get(OK);
-        if (ok == null || !ok.isJsonPrimitive()) {
+        if (ok == null || !ok.isJsonPrimitive() || !ok.getAsJsonPrimitive().isBoolean()) {
             throw new IllegalArgumentException("not an API reply: " + o);
         }
-        String stderr = o.has(STDERR) ? o.get(STDERR).getAsString() : null;
+        String stderr = optionalString(o, STDERR);
         if (ok.getAsBoolean()) {
-            return new Parsed(true, JsonValues.toJava(o.get(VALUE)), o.has(JOB) ? o.get(JOB).getAsString() : null,
-                    null, stderr);
+            return new Parsed(true, JsonValues.toJava(o.get(VALUE)), optionalString(o, JOB), null, stderr);
         }
         Map<String, Object> error = new LinkedHashMap<>();
         if (JsonValues.toJava(o.get(ERROR)) instanceof Map<?, ?> fields) {
@@ -121,5 +123,16 @@ public final class ApiReply {
             throw new IllegalArgumentException("an API error without a kind: " + o);
         }
         return new Parsed(false, null, null, error, stderr);
+    }
+
+    private static String optionalString(JsonObject o, String key) {
+        JsonElement el = o.get(key);
+        if (el == null || el.isJsonNull()) {
+            return null;
+        }
+        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isString()) {
+            throw new IllegalArgumentException("not an API reply: " + key + " must be a string: " + o);
+        }
+        return el.getAsString();
     }
 }

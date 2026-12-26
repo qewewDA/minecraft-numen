@@ -12,6 +12,14 @@ import java.nio.charset.StandardCharsets;
  */
 public final class Sse {
 
+    /** 单行字符上限:1 MiB。 */
+    public static final int MAX_LINE_CHARS = 1 << 20;
+    /** 单个事件累计 data 字符上限:4 MiB。 */
+    public static final int MAX_EVENT_DATA_CHARS = 4 << 20;
+    /** 重连间隔夹逼下限与上限(毫秒)。 */
+    public static final long MIN_RETRY_MS = 100L;
+    public static final long MAX_RETRY_MS = 30_000L;
+
     private Sse() {}
 
     /** 一个事件:{@code data} 是各 data 行以换行连起来的文本。 */
@@ -38,6 +46,7 @@ public final class Sse {
         private final BufferedReader in;
         private String lastEventId;
         private long retry = -1;
+        private boolean skipLf;
 
         public Reader(InputStream in) {
             this.in = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
@@ -48,7 +57,7 @@ public final class Sse {
             StringBuilder data = null;
             String type = "";
             String line;
-            while ((line = in.readLine()) != null) {
+            while ((line = readLineBounded()) != null) {
                 if (line.isEmpty()) {
                     // 空行收一个事件;data 去掉末尾那个换行后是空的不交出来(标准如此)
                     String text = data == null ? "" : data.substring(0, data.length() - 1);
@@ -73,6 +82,10 @@ public final class Sse {
                         if (data == null) {
                             data = new StringBuilder();
                         }
+                        if ((long) data.length() + value.length() > MAX_EVENT_DATA_CHARS) {
+                            throw new IOException("SSE event data exceeds maximum size of " + MAX_EVENT_DATA_CHARS
+                                    + " characters");
+                        }
                         data.append(value).append('\n');
                     }
                     case "event" -> type = value;
@@ -82,14 +95,50 @@ public final class Sse {
                         }
                     }
                     case "retry" -> {
-                        if (!value.isEmpty() && value.chars().allMatch(Character::isDigit)) {
-                            retry = Long.parseLong(value);
+                        if (!value.isEmpty() && value.chars().allMatch(c -> c >= '0' && c <= '9')) {
+                            try {
+                                long parsed = Long.parseLong(value);
+                                retry = Math.max(MIN_RETRY_MS, Math.min(MAX_RETRY_MS, parsed));
+                            } catch (NumberFormatException overflow) {
+                                retry = MAX_RETRY_MS;
+                            }
                         }
                     }
                     default -> { }   // 不认识的字段照标准忽略
                 }
             }
             return null;
+        }
+
+        /** 按字符读取一行并限制长度,兼容 LF、CRLF 与孤立 CR,防止超长单行打爆内存。 */
+        private String readLineBounded() throws IOException {
+            StringBuilder line = null;
+            while (true) {
+                int c = in.read();
+                if (c < 0) {
+                    return line == null ? null : line.toString();
+                }
+                if (skipLf) {
+                    skipLf = false;
+                    if (c == '\n') {
+                        continue;
+                    }
+                }
+                if (line == null) {
+                    line = new StringBuilder();
+                }
+                if (c == '\n') {
+                    return line.toString();
+                }
+                if (c == '\r') {
+                    skipLf = true;
+                    return line.toString();
+                }
+                if (line.length() >= MAX_LINE_CHARS) {
+                    throw new IOException("SSE line exceeds maximum length of " + MAX_LINE_CHARS + " characters");
+                }
+                line.append((char) c);
+            }
         }
 
         /** 流给过的最后一个事件编号;没给过是 null。 */

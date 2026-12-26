@@ -13,6 +13,11 @@ package com.dwinovo.numen.api.task;
  */
 public record Schedule(String id, String words, long every, long due) {
 
+    /** 主人用这个前缀选择只在空闲时听到这条定时。间隔照常推进，忙时跳过本轮。 */
+    public boolean idleOnly() {
+        return DailyRoutine.marked(words) || (words.startsWith("[idle] ") && !words.substring(7).isBlank());
+    }
+
     /** 每只同伴最多几条;与她自己的表({@link Timers#MAX_PER_COMPANION})同一量级。 */
     public static final int MAX = 8;
     /** 最短间隔:一个游戏小时(1000 刻,现实 50 秒)。 */

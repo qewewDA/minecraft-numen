@@ -3,6 +3,10 @@ package com.dwinovo.numen.plugins.minecraft.gametest;
 import com.dwinovo.numen.api.gametest.Bodies;
 import com.dwinovo.numen.api.entity.CompanionFactory;
 import com.dwinovo.numen.api.entity.NumenPlayer;
+import com.dwinovo.numen.api.entity.Mouse;
+import com.dwinovo.numen.api.permission.Action;
+import com.dwinovo.numen.plugins.minecraft.protect.ProtectedZone;
+import com.dwinovo.numen.plugins.minecraft.protect.ProtectedZoneRegistry;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
@@ -23,6 +27,34 @@ import static com.dwinovo.numen.plugins.minecraft.gametest.GameTestKit.*;
  * ({@link GameTestKit#mine}):树冠上的原木与埋矿。
  */
 public class DigGameTests {
+
+    /** 刚开挖的下一刻主人划了保护区，不能继续按住鼠标挖穿它。 */
+    @GameTest(template = "floor16", timeoutTicks = 40, batch = ON_FOOT)
+    public static void new_protection_interrupts_an_active_dig(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos cell = helper.absolutePos(new BlockPos(8, 2, 8));
+        level.setBlockAndUpdate(cell, Blocks.COBBLESTONE.defaultBlockState());
+        ProtectedZoneRegistry registry = ProtectedZoneRegistry.get(level.getServer());
+        NumenPlayer companion = spawnAt(helper, "gametest_guard", new BlockPos(6, 2, 8), false);
+        ProtectedZone.Box zone = ProtectedZone.Box.around(level.dimension(), cell, 0, true, "gametest_guard");
+        int before = registry.all().size();
+        try {
+            Mouse mouse = companion.mouse();
+            helper.assertTrue(mouse.dig(cell, Action.DigPurpose.CLEAR_PATH) instanceof Mouse.Strike.Refused,
+                    "the companion tried to clear cobblestone while walking");
+            helper.assertTrue(mouse.dig(cell, Action.DigPurpose.HARVEST) instanceof Mouse.Strike.Swinging,
+                    "explicit harvesting outside the home could not start");
+            helper.assertTrue(registry.add(zone) != null, "could not register the test area");
+            helper.assertTrue(mouse.dig(cell, Action.DigPurpose.HARVEST) instanceof Mouse.Strike.Refused,
+                    "newly registered area did not stop an active dig");
+            helper.assertTrue(!mouse.digging() && level.getBlockState(cell).is(Blocks.COBBLESTONE),
+                    "digging continued inside the new area");
+        } finally {
+            if (registry.all().size() > before) registry.removeIndex(before + 1);
+            CompanionFactory.despawn(level.getServer(), companion);
+        }
+        helper.succeed();
+    }
 
     /**
      * 树冠上的原木站在地上挖:两根金合欢原木悬在她脚上五格、六格,四周一圈树叶,她身上只有一把斧头,

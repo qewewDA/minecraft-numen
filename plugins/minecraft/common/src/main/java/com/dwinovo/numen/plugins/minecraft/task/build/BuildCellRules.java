@@ -1,6 +1,7 @@
 package com.dwinovo.numen.plugins.minecraft.task.build;
 
 import com.dwinovo.numen.plugins.minecraft.nav.Terrain;
+import com.dwinovo.numen.api.entity.BlockWriter;
 import com.dwinovo.numen.api.entity.NumenPlayer;
 import com.dwinovo.numen.api.permission.Action;
 import com.dwinovo.numen.api.permission.Permission;
@@ -11,7 +12,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -87,6 +87,17 @@ final class BuildCellRules {
      * ({@link com.dwinovo.numen.api.entity.BlockWriter}),施工里动手前复查的只是这一处。
      */
     boolean cannotBePlaced(BuildTaskRecord.Target target) {
+        if (r.fillOnly) {
+            // 走路与征询可能跨刻，落手时重新检查双格，连草、水和后来放下的方块都不清。
+            BlockPos other = BuildStates.otherHalfOf(target.pos(), target.desiredState());
+            if (isAirTarget(target) || !vacant(target.pos()) || other != null && !vacant(other)) return true;
+            if (r.consumeMaterials) {
+                var plain = new net.minecraft.world.item.ItemStack(target.item());
+                for (var stack : player.getInventory().items) {
+                    if (stack.is(target.item()) && !com.dwinovo.numen.api.entity.Stacks.sameKind(stack, plain)) return true;
+                }
+            }
+        }
         if (target.noItem()) {
             return true;   // 没有物品能放出它:不去动,回执单列一组(权限层不必替一件放不出来的事裁决)
         }
@@ -95,6 +106,12 @@ final class BuildCellRules {
             return true;   // 不放液体、也排不掉:不去动,回执单列 liquid
         }
         return !target.mode().allows(current, target.desiredState());
+    }
+
+    private boolean vacant(BlockPos pos) {
+        var world = player.level();
+        return world.isInWorldBounds(pos) && world.getWorldBorder().isWithinBounds(pos)
+                && world.isLoaded(pos) && world.getBlockState(pos).isAir();
     }
 
     private boolean blocked(BuildTaskRecord.Target target, boolean askIsOpen) {
@@ -120,22 +137,11 @@ final class BuildCellRules {
      */
     List<Action> actionsFor(BuildTaskRecord.Target target) {
         BlockPos pos = target.pos();
-        BlockState current = peek(pos);
-        List<Action> actions = new ArrayList<>(3);
-        if (!current.isAir()) {
-            actions.add(Action.breakBlock(pos, current));
+        if (isAirTarget(target)) {
+            BlockState current = peek(pos);
+            return current.isAir() ? List.of() : List.of(Action.breakBlock(pos, current));
         }
-        if (!isAirTarget(target)) {
-            actions.add(Action.place(pos, current, target.item()));
-        }
-        BlockPos other = BuildStates.otherHalfOf(pos, target.desiredState());
-        if (other != null) {
-            BlockState otherState = peek(other);
-            if (!otherState.isAir()) {
-                actions.add(Action.breakBlock(other, otherState));
-            }
-        }
-        return actions;
+        return BlockWriter.placementActions(pos, target.desiredState(), target.item(), this::peek);
     }
 
     /**

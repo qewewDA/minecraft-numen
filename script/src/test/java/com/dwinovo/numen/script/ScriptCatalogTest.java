@@ -52,4 +52,21 @@ class ScriptCatalogTest {
         ScriptType either = ScriptType.union(new ScriptType.Simple("any"), new ScriptType.Named("Needs"));
         assertEquals("kept", mark("kept", either), "the first option says nothing about kind, so it takes the value");
     }
+
+    @Test
+    void markHandlesCyclicParentInheritance() {
+        ScriptType.Class a = new ScriptType.Class("A", null, "B",
+                List.of(new ScriptType.Field("x", ScriptType.NUMBER, true, null)));
+        ScriptType.Class b = new ScriptType.Class("B", null, "A",
+                List.of(new ScriptType.Field("child", new ScriptType.Named("Needs"), true, null)));
+        ScriptType.Class self = new ScriptType.Class("Self", null, "Self",
+                List.of(new ScriptType.Field("child", new ScriptType.Named("Needs"), true, null)));
+        ScriptCatalog cyclic = new ScriptCatalog(Map.of(), ScriptCatalog.ModuleSource.NONE,
+                Map.of("A", a, "B", b, "Self", self, "Needs", NEEDS_X));
+
+        assertEquals(Map.of("child", "Needs"),
+                cyclic.mark(Map.of("child", Map.of("x", 1)), new ScriptType.Named("A"), (c, v) -> c.name()));
+        assertEquals(Map.of("child", "Needs"),
+                cyclic.mark(Map.of("child", Map.of("x", 1)), new ScriptType.Named("Self"), (c, v) -> c.name()));
+    }
 }

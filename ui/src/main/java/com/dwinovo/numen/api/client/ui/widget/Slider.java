@@ -39,7 +39,9 @@ public final class Slider extends Widget {
     @Override
     public void render(IDrawSurface s, NumenTheme.Colors c, int mouseX, int mouseY, long nowMs) {
         float trackY = y + h / 2f - TRACK_H / 2f;
-        float fillW = (float) ((value - min) / (max - min) * w);
+        double span = max - min;
+        double ratio = span <= 0 || !Double.isFinite(value) ? 0.0 : Math.max(0.0, Math.min(1.0, (value - min) / span));
+        float fillW = w <= 0 ? 0f : (float) (ratio * w);
         if (!enabled) s.pushAlpha(0.4f);
         s.roundRect(x, trackY, w, TRACK_H, TRACK_H / 2f, c.divider(), 0, 0f);
         s.roundRect(x, trackY, fillW, TRACK_H, TRACK_H / 2f, c.textPrimary(), 0, 0f);
@@ -59,7 +61,7 @@ public final class Slider extends Widget {
 
     @Override
     public boolean mouseDragged(double mx, double my, double dx, double dy) {
-        if (!dragging) return false;
+        if (!dragging || !enabled) return false;
         updateFromMouse(mx);
         return true;
     }
@@ -72,7 +74,8 @@ public final class Slider extends Widget {
     }
 
     private void updateFromMouse(double mx) {
-        double ratio = (mx - x) / w;
+        if (w <= 0 || max <= min || Double.isNaN(mx)) return;
+        double ratio = Math.max(0.0, Math.min(1.0, (mx - x) / w));
         double next = clampSnap(min + ratio * (max - min));
         if (next != value) {
             value = next;
@@ -81,6 +84,7 @@ public final class Slider extends Widget {
     }
 
     private double clampSnap(double v) {
+        if (Double.isNaN(v) || max <= min) return min;
         v = Math.max(min, Math.min(max, v));
         if (step > 0) v = min + Math.round((v - min) / step) * step;
         return Math.max(min, Math.min(max, v));

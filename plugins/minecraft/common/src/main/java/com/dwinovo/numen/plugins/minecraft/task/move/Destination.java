@@ -16,6 +16,7 @@ import com.dwinovo.numen.plugins.minecraft.pathing.search.Goals;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.level.block.state.BlockState;
 
 /**
  * 去处:一个到达目标({@link Arrival})按那一刻的世界编成的寻路目标。写法到目标的对应只在这里:
@@ -134,14 +135,19 @@ public record Destination(Arrival arrival, Goal goal, BlockPos toward) {
                     if (loaded && !terrain.clickable(cell)) {
                         continue;
                     }
-                    String why = loaded ? undiggable(pricing, terrain, cell) : null;
-                    if (why != null) {
-                        firstWhy = firstWhy == null ? why : firstWhy;
-                        continue;
+                    double cost = 0;
+                    if (loaded) {
+                        BlockState state = terrain.state(cell);
+                        DigQuote.Inspection inspection = pricing.inspectDetailed(cell, state);
+                        if (inspection.refusedText() != null) {
+                            String why = GotoReminders.cantDig(cell, NavText.name(state), inspection.refusedText());
+                            firstWhy = firstWhy == null ? why : firstWhy;
+                            continue;
+                        }
+                        cost = inspection.quote().cost();
                     }
                     // 挖它本身的价钱与 minecraft.dig 挑目标时同一个报价;没加载的列此刻读不到,不另收
-                    targets.add(new Goals.DigTarget(cell,
-                            loaded ? pricing.price(cell, terrain.state(cell)).cost() : 0));
+                    targets.add(new Goals.DigTarget(cell, cost));
                     toward = toward == null ? cell : toward;
                     if (targets.size() == MEMBERS) {
                         break;

@@ -9,6 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -123,9 +124,18 @@ public final class Sight {
 
         /** 射线碰上这一格时碰上的是哪一面(碰上目标就收线,交回这一面);没碰上、或碰上的是路上的遮挡,交回 null。 */
         private Direction visit(BlockPos pos) {
+            boolean isTarget = pos.equals(target);
+            if (isUnloaded(level, pos)) {
+                if (!isTarget) {
+                    if (hard.isEmpty()) {
+                        hard = new ArrayList<>(2);
+                    }
+                    hard.add(pos.immutable());
+                }
+                return null;
+            }
             BlockState state = level.getBlockState(pos);
             VoxelShape shape = state.getShape(level, pos);
-            boolean isTarget = pos.equals(target);
             Direction on;
             if (shape == Shapes.block() && (!isTarget || state.getInteractionShape(level, pos).isEmpty())) {
                 // 整块:自己算碰没碰上、碰哪一面,不为它建原版 clip 要的点、盒、坐标表
@@ -247,8 +257,19 @@ public final class Sight {
         return (ex - px) * side.getStepX() + (ey - py) * side.getStepY() + (ez - pz) * side.getStepZ() > 1.0E-4;
     }
 
-    /** 这一格有没有轮廓:空气、流体没有,那里没有东西可点、可挖,也挡不住视线。 */
+    /**
+     * 位置在建造高度内且所在区块尚未加载。建造高度之外由 {@link Level#getBlockState} 直接交回虚空空气,
+     * 不会触发同步加载区块,不能当成遮挡。
+     */
+    private static boolean isUnloaded(BlockGetter level, BlockPos pos) {
+        return level instanceof Level world && !world.isOutsideBuildHeight(pos) && !world.isLoaded(pos);
+    }
+
+    /** 这一格有没有轮廓:空气、流体没有,那里没有东西可点、可挖,也挡不住视线;未加载区块视为不可点。 */
     public static boolean clickable(BlockGetter level, BlockPos pos) {
+        if (isUnloaded(level, pos)) {
+            return false;
+        }
         return !level.getBlockState(pos).getShape(level, pos).isEmpty();
     }
 }

@@ -4,6 +4,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -17,6 +18,9 @@ import java.util.Map;
  * 非 2xx 一律是 {@link OAuthException}:有 RFC 6749 §5.2 的错误对象就带上它,没有就报 HTTP 状态码。
  */
 final class OAuthHttp {
+
+    /** 响应体上限:4 MiB。 */
+    static final int MAX_BODY_BYTES = 4 << 20;
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
             // 明文 http 下 JDK 默认发 h2c 升级头,自建服务端(Uvicorn 等)刷警告;钉死 1.1。
@@ -46,13 +50,18 @@ final class OAuthHttp {
     }
 
     private static HttpRequest.Builder request(String url) {
-        return HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20)).header("Accept", "application/json");
+        URI uri = Discovery.validateEndpointUrl(url, "oauth");
+        return HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(20)).header("Accept", "application/json");
     }
 
     private static JsonObject send(HttpRequest request) throws IOException, InterruptedException, OAuthException {
-        HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<InputStream> response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
         int status = response.statusCode();
-        JsonObject body = asObject(response.body());
+        String text;
+        try (InputStream in = response.body()) {
+            text = new String(readBounded(in, MAX_BODY_BYTES), StandardCharsets.UTF_8);
+        }
+        JsonObject body = asObject(text);
         if (status / 100 != 2) {
             if (body != null && body.has("error") && body.get("error").isJsonPrimitive()) {
                 String error = body.get("error").getAsString();
@@ -67,6 +76,14 @@ final class OAuthHttp {
                     + " without a JSON object body");
         }
         return body;
+    }
+
+    private static byte[] readBounded(InputStream in, int maxBytes) throws IOException {
+        byte[] out = in.readNBytes(maxBytes + 1);
+        if (out.length > maxBytes) {
+            throw new IOException("OAuth HTTP response body exceeds maximum size of " + maxBytes + " bytes");
+        }
+        return out;
     }
 
     private static JsonObject asObject(String text) {

@@ -22,6 +22,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(ServerLevel.class)
 public abstract class ServerLevelBlockChangeMixin {
 
+    @Inject(method = "gameEvent(Lnet/minecraft/world/level/gameevent/GameEvent;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/level/gameevent/GameEvent$Context;)V", at = @At("HEAD"))
+    private void numen$witness(net.minecraft.world.level.gameevent.GameEvent event, net.minecraft.world.phys.Vec3 at,
+                               net.minecraft.world.level.gameevent.GameEvent.Context context, CallbackInfo ci) {
+        com.dwinovo.numen.plugins.minecraft.partner.Witness.accept((ServerLevel)(Object)this,event,at,context);
+    }
+
     @Inject(method = "onBlockStateChange", at = @At("HEAD"))
     private void numen$feedTargetIndex(BlockPos pos, BlockState oldState, BlockState newState, CallbackInfo ci) {
         BlockSearch.onBlockChange((ServerLevel) (Object) this, pos, oldState, newState);

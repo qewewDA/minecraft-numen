@@ -121,11 +121,12 @@ public final class Rail {
 
         // 会话行
         int rosterTop = py + HEAD_H, footTop = py + ph - FOOT_H;
+        int listH = Math.max(0, footTop - rosterTop);
         int content = 8;
         for (Entry e : m.entries()) content += e instanceof Row ? ROW_H : SECTION_H;
-        scroll = Math.max(0f, Math.min(scroll, Math.max(0, content - (footTop - rosterTop))));
-        f.pushClip(px, rosterTop, w, footTop - rosterTop);
-        f.wheel(px, rosterTop, w, footTop - rosterTop, turns -> scroll -= (float) turns * ROW_H);
+        scroll = Math.max(0f, Math.min(scroll, Math.max(0, content - listH)));
+        f.pushClip(px, rosterTop, w, listH);
+        f.wheel(px, rosterTop, w, listH, turns -> scroll -= (float) turns * ROW_H);
         int y = rosterTop + 4 - Math.round(scroll);
         for (Entry e : m.entries()) {
             int h = e instanceof Row ? ROW_H : SECTION_H;
@@ -157,7 +158,7 @@ public final class Rail {
         int ink = NumenStyle.mixColor(pal.text2(), pal.text(), h);
         f.icon(icon, ix + 4, iy + 4, ICON, ink, 0f);
         if (labelA > 0.02f) {
-            f.text(TextClip.fit(s, label, x + w - 5 - (ix + 18 + 6)), ix + 18 + 6, NumenStyle.textTop(y, FOOT_ROW_H),
+            f.text(TextClip.fitWithin(s, label, x + w - 5 - (ix + 18 + 6)), ix + 18 + 6, NumenStyle.textTop(y, FOOT_ROW_H),
                     PanelPalette.fade(ink, labelA));
         }
         f.hit(x, y, w, FOOT_ROW_H, run, collapsed ? label : null);
@@ -168,7 +169,7 @@ public final class Rail {
         IDrawSurface s = f.surface();
         PanelPalette pal = f.pal();
         if (labelA > 0.02f) {
-            f.text(TextClip.fit(s, section.label(), w - 10), x + 5, y + SECTION_H - 3 - 8, PanelPalette.fade(pal.text3(), labelA));
+            f.text(TextClip.fitWithin(s, section.label(), w - 10), x + 5, y + SECTION_H - 3 - 8, PanelPalette.fade(pal.text3(), labelA));
         }
         if (labelA < 0.98f) {
             s.roundRect(x + 5, y + 9, 18, f.hairline(), 0f, PanelPalette.fade(pal.s3(), 1f - labelA), 0, 0f);
@@ -201,8 +202,8 @@ public final class Rail {
             };
             int ty = NumenStyle.textTop(y, ROW_H, 2, 11);
             // 名字是粗体画的:按粗体的宽来截,不然会压到右端那一小块上
-            f.text(TextClip.fit(s, "§l" + row.name(), room), tx, ty, PanelPalette.fade(pal.text(), labelA));
-            f.text(TextClip.fit(s, row.line(), room), tx, ty + 11, PanelPalette.fade(sub, labelA));
+            f.text(TextClip.fitWithin(s, "§l" + row.name(), room), tx, ty, PanelPalette.fade(pal.text(), labelA));
+            f.text(TextClip.fitWithin(s, row.line(), room), tx, ty + 11, PanelPalette.fade(sub, labelA));
             meta(s, pal, row, x + w - 5 - metaW, y + 5, metaW, labelA);
         }
         f.hit(x, y, w, ROW_H, () -> on.open(row.id()), collapsed ? row.name() : null);

@@ -114,7 +114,7 @@ final class DigWatch {
     void install() {
         body.mouse(new Mouse(body) {
             @Override
-            public Strike dig(BlockPos target) {
+            public Strike dig(BlockPos target, com.dwinovo.numen.api.permission.Action.DigPurpose purpose) {
                 BlockPos pos = target.immutable();
                 BlockState state = body.level().getBlockState(pos);
                 float progress = state.getDestroyProgress(body, body.level(), pos);
@@ -122,7 +122,7 @@ final class DigWatch {
                 ItemStack tool = hand.copy();
                 boolean eyeInWater = body.isEyeInFluid(FluidTags.WATER);
                 boolean grounded = body.onGround();
-                Strike strike = super.dig(target);
+                Strike strike = super.dig(target, purpose);
                 long now = body.level().getGameTime();
                 Dig ongoing = pos.equals(current) ? digs.get(pos) : null;
                 if (ongoing != null) {

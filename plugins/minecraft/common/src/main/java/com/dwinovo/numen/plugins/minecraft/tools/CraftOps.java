@@ -1,5 +1,6 @@
 package com.dwinovo.numen.plugins.minecraft.tools;
 
+import com.dwinovo.numen.api.entity.Stacks;
 import com.dwinovo.numen.script.ApiError;
 import com.dwinovo.numen.script.ErrorKind;
 import com.dwinovo.numen.plugins.minecraft.PlayerInv;
@@ -72,9 +73,31 @@ public final class CraftOps {
      * @param menu 合成格在哪个界面里:她自己的背包界面(2x2),或这件活右键工作台打开的那个
      */
     public static Crafted craft(ResourceLocation id, int want, NumenPlayer self, AbstractContainerMenu menu) {
+        return craft(id,want,self,menu,null);
+    }
+
+    /** Preview one use of the vanilla menu, with the same ordering and assignment as the real click. */
+    public static List<Item> previewOne(List<Ingredient> inputs, NumenPlayer self) {
+        ItemStack[] selected=matchBatch(inputs,poolOf(self.inventoryMenu,self),1);
+        if (selected==null) return List.of();
+        return Arrays.stream(selected).map(ItemStack::getItem).toList();
+    }
+
+    public static String bill(List<Item> items) {
+        return items.stream().map(i->BuiltInRegistries.ITEM.getKey(i).toString()).sorted()
+                .collect(java.util.stream.Collectors.joining(","));
+    }
+
+    /** A quoted bill is checked inside the open menu, after any wait for permission or movement. */
+    public static Crafted craft(ResourceLocation id, int want, NumenPlayer self, AbstractContainerMenu menu,
+                                String expectedBill) {
         ServerLevel level = self.serverLevel();
         CraftingRecipe recipe = named(id, level);
         ItemStack result = RecipeProbe.resultOf(recipe, level.registryAccess());
+        if (result.isEmpty()) {
+            throw new ApiError(ErrorKind.NOT_FOUND, "no crafting recipe " + id,
+                    "minecraft.recipes(item) lists every recipe that makes an item, each with its id");
+        }
         Item target = result.getItem();
         String name = BuiltInRegistries.ITEM.getKey(target).getPath();
 
@@ -83,59 +106,100 @@ public final class CraftOps {
             throw new ApiError(ErrorKind.FAILED, "it has no crafting grid to craft " + name + " in: craft at a "
                     + "crafting table", null);
         }
+        if (expectedBill!=null && (want!=1 || result.getCount()!=1
+                || !BuiltInRegistries.ITEM.getKey(target).equals(id)
+                || !Stacks.sameKind(result,new ItemStack(target)) || !menu.getCarried().isEmpty()
+                || Arrays.stream(grid.cells()).anyMatch(i -> i>=0 && !menu.slots.get(i).getItem().isEmpty()))) {
+            throw new ApiError(ErrorKind.FAILED,"Recipe, cursor or grid changed. Preview again.",null);
+        }
         // 先把搁在格子里的收回来,再数料
-        sweepGrid(menu, self, grid);
-        List<Ingredient> ings = ingredientsOf(recipe);
+        List<String> stuckBefore = sweepGrid(menu, self, grid);
+        if (!stuckBefore.isEmpty()) {
+            throw new ApiError(ErrorKind.FAILED, "crafting grid still holds items and no inventory slot is free to "
+                    + "receive them: " + String.join(", ", stuckBefore) + " — free a slot first (minecraft.drop).",
+                    null);
+        }
+        List<Placement> pls = placements(recipe, grid.w());
+        List<Ingredient> ings = pls.stream().map(Placement::ing).toList();
+        if (ings.isEmpty()) {
+            throw new ApiError(ErrorKind.NOT_FOUND, "no crafting recipe " + id,
+                    "minecraft.recipes(item) lists every recipe that makes an item, each with its id");
+        }
         enough(ings, name, poolOf(menu, self));
         String tooSmall = gridTooSmall(recipe, name, grid.w(), grid.h());
         if (tooSmall != null) {
             throw new ApiError(ErrorKind.FAILED, tooSmall, null);
         }
-        if (!settleCarried(menu, self)) {
+        if (!MenuOps.settleCarried(menu, self)) {
             throw new ApiError(ErrorKind.FAILED, "the cursor is holding items and no inventory slot is free to put "
                     + "them down — free a slot first (minecraft.drop).", null);
         }
 
-        Map<Item, Integer> before = poolOf(menu, self);
+        List<Stacks.Kind> beforeKinds = poolOf(menu, self);
+        Map<Item, Long> before = itemTotals(beforeKinds);
         int output = Math.max(1, result.getCount());
-        int batch = feasibleBatch(ings, before, Math.min((want + output - 1) / output, MAX_BATCH));
-        // Lay out the batch: per cell, the matching inventory item with the deepest supply.
-        Map<Item, Integer> sim = new HashMap<>(before);
-        for (Placement pl : placements(recipe, grid.w())) {
-            Item pick = pickItem(pl.ing(), sim);
-            int cellIdx = pick == null ? -1 : grid.cells()[pl.gridPos()];
-            if (cellIdx < 0 || placeIntoCell(menu, self, cellIdx, pick, pl.ing(), batch) < batch) {
-                sweepGrid(menu, self, grid);
-                throw new ApiError(ErrorKind.FAILED, "couldn't lay " + name + " out in the grid: a cell took fewer "
-                        + "items than the recipe needs", null);
+        long safeWant = Math.max(1L, want);
+        int wantBatch = (int) Math.min(((safeWant - 1L) / output) + 1L, MAX_BATCH);
+        int batch = feasibleBatch(ings, beforeKinds, wantBatch);
+        ItemStack[] plan = batch > 0 ? matchBatch(ings, beforeKinds, batch) : null;
+        if (plan == null) {
+            enough(ings, name, beforeKinds);
+            throw new ApiError(ErrorKind.FAILED, "couldn't plan a batch for " + name + ". " + recipeBrief(ings), null);
+        }
+        if (expectedBill!=null) {
+            boolean decorated=beforeKinds.stream().map(Stacks.Kind::sample)
+                    .anyMatch(s->!Stacks.sameKind(s,new ItemStack(s.getItem())) && ings.stream().anyMatch(i->i.test(s)));
+            if (decorated || !expectedBill.equals(bill(Arrays.stream(plan).map(ItemStack::getItem).toList()))) {
+                throw new ApiError(ErrorKind.FAILED,"Plain ingredients changed. Preview again.",null);
             }
-            sim.merge(pick, -batch, Integer::sum);
+        }
+        // Lay out the planned batch: each cell receives the exact matching stack kind chosen by matchBatch.
+        for (int i = 0; i < pls.size(); i++) {
+            Placement pl = pls.get(i);
+            ItemStack pick = plan[i];
+            int pos = pl.gridPos();
+            int cellIdx = pick == null || pos < 0 || pos >= grid.cells().length ? -1 : grid.cells()[pos];
+            if (cellIdx < 0 || placeIntoCell(menu, self, cellIdx, pick, pl.ing(), batch) < batch) {
+                List<String> stuck = sweepGrid(menu, self, grid);
+                String left = stuck.isEmpty() ? "" : " Left in grid: " + String.join(", ", stuck) + ".";
+                throw new ApiError(ErrorKind.FAILED, "couldn't lay " + name + " out in the grid: a cell took fewer "
+                        + "items than the recipe needs. " + recipeBrief(ings) + left, null);
+            }
         }
         // 摆完就自己要一次重算,不等 slotsChanged。那是个可被覆写的触发器:把重算推迟到
         // 之后 server tick 的模组覆写的正是它,于是这一刻读到的结果槽还是空的(#110)。
         // 结果槽只有原版那一趟写,这里直接要它算,对原版和那类模组都成立。
         recompute(menu, grid, self);
-        if (menu.slots.get(grid.result()).getItem().isEmpty()) {
-            sweepGrid(menu, self, grid);
+        ItemStack offered=menu.slots.get(grid.result()).getItem();
+        if (offered.isEmpty() || (expectedBill!=null && (offered.getCount()!=1 || !Stacks.sameKind(offered,result)))) {
+            List<String> stuck = sweepGrid(menu, self, grid);
+            String left = stuck.isEmpty() ? "" : " Left in grid: " + String.join(", ", stuck) + ".";
             throw new ApiError(ErrorKind.FAILED, "the laid-out grid doesn't form " + name + " (another mod overrides "
-                    + "this grid?)", null);
+                    + "this grid?). " + recipeBrief(ings) + left, null);
         }
-        int have0 = PlayerInv.count(self.getInventory(), target);
+        int have0 = PlayerInv.carriedCount(self.getInventory(), target);
         menu.clicked(grid.result(), 0, ClickType.QUICK_MOVE, self);   // vanilla mass-craft + onTake
         self.swing(InteractionHand.MAIN_HAND);
-        sweepGrid(menu, self, grid);
-        int crafted = PlayerInv.count(self.getInventory(), target) - have0;
+        List<String> stuckAfter = sweepGrid(menu, self, grid);
+        int crafted = PlayerInv.carriedCount(self.getInventory(), target) - have0;
         if (crafted <= 0) {
+            String left = stuckAfter.isEmpty() ? "" : " Left in grid: " + String.join(", ", stuckAfter) + ".";
             throw new ApiError(ErrorKind.FAILED, "crafted nothing — your inventory is full and the result doesn't "
-                    + "fit.", null);
+                    + "fit." + left, null);
+        }
+        if (!stuckAfter.isEmpty()) {
+            com.dwinovo.numen.plugins.minecraft.Constants.LOG.warn(
+                    "[numen-craft] items remained in crafting grid after crafting {}: {}",
+                    name, String.join(", ", stuckAfter));
         }
 
         // Report material flow as inventory deltas (covers remainders like buckets coming back).
-        Map<Item, Integer> after = poolOf(menu, self);
+        List<Stacks.Kind> afterKinds = poolOf(menu, self);
+        Map<Item, Long> after = itemTotals(afterKinds);
         List<String> used = new ArrayList<>();
         List<String> back = new ArrayList<>();
         for (Item item : new TreeSet<>(union(before, after))) {
-            int delta = after.getOrDefault(item, 0) - before.getOrDefault(item, 0);
+            long delta = after.getOrDefault(item, 0L) - before.getOrDefault(item, 0L);
             String path = BuiltInRegistries.ITEM.getKey(item).getPath();
             if (delta < 0) {
                 used.add((-delta) + "x " + path);
@@ -143,8 +207,8 @@ public final class CraftOps {
                 back.add(delta + "x " + path);
             }
         }
-        return new Crafted(crafted, PlayerInv.count(self.getInventory(), target), used, back,
-                feasibleBatch(ings, after, 1) > 0);
+        return new Crafted(crafted, PlayerInv.carriedCount(self.getInventory(), target), used, back,
+                feasibleBatch(ings, afterKinds, 1) > 0);
     }
 
     /**
@@ -153,8 +217,13 @@ public final class CraftOps {
     public static void ready(ResourceLocation id, NumenPlayer self) {
         ServerLevel level = self.serverLevel();
         CraftingRecipe recipe = named(id, level);
-        enough(ingredientsOf(recipe), BuiltInRegistries.ITEM.getKey(RecipeProbe.resultOf(recipe, level.registryAccess())
-                .getItem()).getPath(), poolOf(self.inventoryMenu, self));
+        ItemStack result = RecipeProbe.resultOf(recipe, level.registryAccess());
+        if (result.isEmpty()) {
+            throw new ApiError(ErrorKind.NOT_FOUND, "no crafting recipe " + id,
+                    "minecraft.recipes(item) lists every recipe that makes an item, each with its id");
+        }
+        enough(ingredientsOf(recipe), BuiltInRegistries.ITEM.getKey(result.getItem()).getPath(),
+                poolOf(self.inventoryMenu, self));
     }
 
     /** {@code id} 那条合成配方;没有、或它不是在合成格里做的,当场失败。 */
@@ -166,7 +235,7 @@ public final class CraftOps {
                     "minecraft.recipes(item) shows how it is made and at which station");
         }
         if (found == null || !(found instanceof CraftingRecipe recipe) || recipe.isSpecial()
-                || ingredientsOf(recipe).isEmpty()) {
+                || !RecipeProbe.usableIngredients(recipe) || ingredientsOf(recipe).isEmpty()) {
             throw new ApiError(ErrorKind.NOT_FOUND, "no crafting recipe " + id,
                     "minecraft.recipes(item) lists every recipe that makes an item, each with its id");
         }
@@ -174,17 +243,31 @@ public final class CraftOps {
     }
 
     /** {@code pool} 里的料够照这几样合一次;不够按缺料失败,数据里是缺的那几样。 */
-    private static void enough(List<Ingredient> ings, String name, Map<Item, Integer> pool) {
+    private static void enough(List<Ingredient> ings, String name, List<Stacks.Kind> pool) {
         if (feasibleBatch(ings, pool, 1) == 0) {
-            throw new ApiError(ErrorKind.NO_MATERIAL, "not enough materials for " + name + " — missing: "
-                    + String.join(", ", missingFor(ings, pool)), null, Map.of("missing", missingFor(ings, pool)));
+            List<String> missing = missingFor(ings, pool);
+            String shortfall = missing.isEmpty() ? "no combination of your items fills all the cells"
+                    : "missing: " + String.join(", ", missing);
+            throw new ApiError(ErrorKind.NO_MATERIAL, "not enough materials for " + name + " — " + shortfall
+                    + ". " + recipeBrief(ings), null, Map.of("missing", missing));
         }
+    }
+
+    /** 失败时把整份用料列出，便于对照模组实际配方。 */
+    static String recipeBrief(List<Ingredient> ingredients) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (Ingredient ingredient : ingredients) {
+            counts.merge(RecipeBook.describeIngredient(ingredient), 1, Integer::sum);
+        }
+        List<String> inputs = new ArrayList<>();
+        counts.forEach((what, count) -> inputs.add(count + "x " + what));
+        return "Inputs for one craft: " + String.join(", ", inputs);
     }
 
     /** {@code minecraft.craftable}:她背着的料现在合得出的每一条合成配方。 */
     public static List<Recipe> craftable(NumenPlayer self) {
         ServerLevel level = self.serverLevel();
-        Map<Item, Integer> pool = poolOf(self.inventoryMenu, self);
+        List<Stacks.Kind> pool = poolOf(self.inventoryMenu, self);
         List<Recipe> recipes = new ArrayList<>();
         for (CraftingRecipe recipe : level.getRecipeManager().getAllRecipesFor(RecipeType.CRAFTING)) {
             try {
@@ -210,7 +293,7 @@ public final class CraftOps {
      */
     static Recipe recipe(CraftingRecipe recipe, ItemStack result, NumenPlayer self) {
         List<Ingredient> ings = ingredientsOf(recipe);
-        Map<Item, Integer> pool = poolOf(self.inventoryMenu, self);
+        List<Stacks.Kind> pool = poolOf(self.inventoryMenu, self);
         return new Recipe(java.util.Optional.of(recipe.getId().toString()), RecipeBook.categoryOf(recipe),
                 java.util.Optional.empty(), BuiltInRegistries.ITEM.getKey(result.getItem()).toString(), result.getCount(),
                 List.of(), ings.stream().map(RecipeBook::describeIngredient).toList(), List.of(),
@@ -224,7 +307,11 @@ public final class CraftOps {
         if (fits(recipe, w, h)) {
             return null;
         }
-        return name + " needs a " + gridOf(recipe) + "x" + gridOf(recipe) + " grid; this one is " + w + "x" + h
+        int need = gridOf(recipe);
+        if (need == 0) {
+            return name + " needs a grid larger than 3x3 — it cannot be crafted in a vanilla crafting table";
+        }
+        return name + " needs a " + need + "x" + need + " grid; this one is " + w + "x" + h
                 + " — craft it at a crafting table: minecraft.craft(id, {at = cell}) (minecraft.make finds one)";
     }
 
@@ -238,17 +325,22 @@ public final class CraftOps {
      * 工作台和她自己的 2×2 走同一条;拿不到原版那两种容器的(模组自定义合成台)就不动。
      */
     private static void recompute(AbstractContainerMenu menu, Grid grid, NumenPlayer self) {
-        if (!(self.level() instanceof ServerLevel level)) {
+        if (!(self.level() instanceof ServerLevel level) || grid.cells().length == 0) {
             return;
         }
-        Container cells = menu.slots.get(grid.cells()[0]).container;
+        int firstCell = grid.cells()[0];
+        if (firstCell < 0 || firstCell >= menu.slots.size()
+                || grid.result() < 0 || grid.result() >= menu.slots.size()) {
+            return;
+        }
+        Container cells = menu.slots.get(firstCell).container;
         Container out = menu.slots.get(grid.result()).container;
         if (cells instanceof CraftingContainer craft && out instanceof ResultContainer result) {
             NumenServices.VANILLA.recomputeCraftingResult(menu, level, self, craft, result);
         }
     }
 
-    private static TreeSet<Item> union(Map<Item, Integer> a, Map<Item, Integer> b) {
+    private static TreeSet<Item> union(Map<Item, Long> a, Map<Item, Long> b) {
         TreeSet<Item> keys = new TreeSet<>((x, y) -> BuiltInRegistries.ITEM.getKey(x).compareTo(
                 BuiltInRegistries.ITEM.getKey(y)));
         keys.addAll(a.keySet());
@@ -278,7 +370,11 @@ public final class CraftOps {
             var cells = s.getIngredients();
             for (int r = 0; r < h; r++) {
                 for (int c = 0; c < w; c++) {
-                    Ingredient ing = cells.get(r * w + c);
+                    int idx = r * w + c;
+                    if (idx < 0 || idx >= cells.size()) {
+                        continue;
+                    }
+                    Ingredient ing = cells.get(idx);
                     if (!ing.isEmpty()) {
                         out.add(new Placement(r * gridW + c, ing));
                     }
@@ -295,51 +391,114 @@ public final class CraftOps {
         return out;
     }
 
-    /** The matching item with the deepest supply in {@code pool}, or null. */
-    private static Item pickItem(Ingredient ing, Map<Item, Integer> pool) {
-        Item best = null;
-        int bestN = 0;
-        for (ItemStack s : ing.getItems()) {
-            int n = pool.getOrDefault(s.getItem(), 0);
-            if (n > bestN) {
-                best = s.getItem();
-                bestN = n;
+    /**
+     * The largest per-cell stack size {@code <= wantBatch} the pool can feed for one grid
+     * layout (exact capacitated bipartite matching across shared stack kinds). 0 = can't craft once.
+     */
+    public static int feasibleBatch(List<Ingredient> ings, List<Stacks.Kind> pool, int wantBatch) {
+        if (ings.isEmpty() || wantBatch <= 0 || pool.isEmpty()) {
+            return 0;
+        }
+        long total = 0;
+        for (Stacks.Kind kind : pool) {
+            total += kind.count();
+        }
+        int hi = (int) Math.min(wantBatch, total / ings.size());
+        int lo = 0;
+        while (lo < hi) {
+            int mid = (lo + hi + 1) >>> 1;
+            if (matchBatch(ings, pool, mid) != null) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
             }
         }
-        return best;
+        return lo;
     }
 
     /**
-     * The largest per-cell stack size {@code <= wantBatch} the pool can feed for one grid
-     * layout (each cell drawing greedily, shared items competing). 0 = can't craft once.
+     * Assign every ingredient cell to a matching stack kind for batch size {@code n}, respecting
+     * {@code ing.test(sample)}, {@code n <= maxStackSize}, and shared pool capacity {@code count / n}.
      */
-    private static int feasibleBatch(List<Ingredient> ings, Map<Item, Integer> pool0, int wantBatch) {
-        int n = Math.max(0, wantBatch);
-        while (n > 0) {
-            Map<Item, Integer> pool = new HashMap<>(pool0);
-            int cap = n;
-            boolean ok = true;
-            for (Ingredient ing : ings) {
-                Item pick = pickItem(ing, pool);
-                int have = pick == null ? 0 : pool.getOrDefault(pick, 0);
-                int usable = pick == null ? 0 : Math.min(have, new ItemStack(pick).getMaxStackSize());
-                if (usable < n) {
-                    cap = usable;
-                    ok = false;
-                    break;
-                }
-                pool.merge(pick, -n, Integer::sum);
-            }
-            if (ok) {
-                return n;
-            }
-            n = cap;
+    private static ItemStack[] matchBatch(List<Ingredient> ings, List<Stacks.Kind> pool, int n) {
+        int m = ings.size();
+        if (m == 0 || n <= 0) {
+            return null;
         }
-        return 0;
+        List<Stacks.Kind> kinds = new ArrayList<>(pool);
+        kinds.sort((a, b) -> Integer.compare(b.count(), a.count()));
+        int kCount = kinds.size();
+        int[] cap = new int[kCount];
+        int totalCap = 0;
+        for (int k = 0; k < kCount; k++) {
+            Stacks.Kind kind = kinds.get(k);
+            int maxStack = kind.sample().getMaxStackSize();
+            cap[k] = maxStack >= n ? Math.min(m, kind.count() / n) : 0;
+            totalCap += cap[k];
+        }
+        if (totalCap < m) {
+            return null;
+        }
+        boolean[][] compat = new boolean[m][kCount];
+        for (int i = 0; i < m; i++) {
+            Ingredient ing = ings.get(i);
+            boolean any = false;
+            for (int k = 0; k < kCount; k++) {
+                if (cap[k] > 0 && ing.test(kinds.get(k).sample())) {
+                    compat[i][k] = true;
+                    any = true;
+                }
+            }
+            if (!any) {
+                return null;
+            }
+        }
+        @SuppressWarnings("unchecked")
+        List<Integer>[] assigned = new List[kCount];
+        for (int k = 0; k < kCount; k++) {
+            assigned[k] = new ArrayList<>(cap[k]);
+        }
+        int[] cellToKind = new int[m];
+        Arrays.fill(cellToKind, -1);
+        for (int i = 0; i < m; i++) {
+            boolean[] visited = new boolean[kCount];
+            if (!augment(i, compat, cap, assigned, cellToKind, visited)) {
+                return null;
+            }
+        }
+        ItemStack[] picks = new ItemStack[m];
+        for (int i = 0; i < m; i++) {
+            picks[i] = kinds.get(cellToKind[i]).sample();
+        }
+        return picks;
+    }
+
+    private static boolean augment(int cell, boolean[][] compat, int[] cap, List<Integer>[] assigned,
+                                   int[] cellToKind, boolean[] visited) {
+        for (int k = 0; k < cap.length; k++) {
+            if (!compat[cell][k] || visited[k]) {
+                continue;
+            }
+            visited[k] = true;
+            if (assigned[k].size() < cap[k]) {
+                assigned[k].add(cell);
+                cellToKind[cell] = k;
+                return true;
+            }
+            for (int idx = 0; idx < assigned[k].size(); idx++) {
+                int other = assigned[k].get(idx);
+                if (augment(other, compat, cap, assigned, cellToKind, visited)) {
+                    assigned[k].set(idx, cell);
+                    cellToKind[cell] = k;
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** "3x iron_ingot (have 1)" lines for every ingredient the pool can't cover once. */
-    private static List<String> missingFor(List<Ingredient> ings, Map<Item, Integer> pool) {
+    static List<String> missingFor(List<Ingredient> ings, List<Stacks.Kind> pool) {
         Map<String, int[]> tally = new LinkedHashMap<>();       // desc -> [need]
         Map<String, Ingredient> rep = new LinkedHashMap<>();
         for (Ingredient ing : ings) {
@@ -350,9 +509,12 @@ public final class CraftOps {
         List<String> out = new ArrayList<>();
         for (Map.Entry<String, int[]> e : tally.entrySet()) {
             int need = e.getValue()[0];
-            int have = 0;
-            for (ItemStack s : rep.get(e.getKey()).getItems()) {
-                have += pool.getOrDefault(s.getItem(), 0);
+            Ingredient ing = rep.get(e.getKey());
+            long have = 0;
+            for (Stacks.Kind kind : pool) {
+                if (ing.test(kind.sample())) {
+                    have += kind.count();
+                }
             }
             if (have < need) {
                 out.add(need + "x " + e.getKey() + " (have " + have + ")");
@@ -379,6 +541,9 @@ public final class CraftOps {
                 if (cells == null) {
                     w = cc.getWidth();
                     h = cc.getHeight();
+                    if (w <= 0 || h <= 0) {
+                        continue;
+                    }
                     cells = new int[w * h];
                     Arrays.fill(cells, -1);
                 }
@@ -388,43 +553,60 @@ public final class CraftOps {
                 }
             }
         }
-        return (cells == null || result < 0) ? null : new Grid(w, h, cells, result);
+        return (cells == null || cells.length == 0 || result < 0) ? null : new Grid(w, h, cells, result);
     }
 
     /**
      * The body's spendable materials as seen through {@code menu}: player-side slots only,
      * and only main inventory + hotbar (container slots 0–35) — armor and offhand stay on.
+     * Grouped by exact item + NBT so ingredient checks preserve component semantics.
      */
-    private static Map<Item, Integer> poolOf(AbstractContainerMenu menu, NumenPlayer self) {
-        Map<Item, Integer> pool = new HashMap<>();
+    private static List<Stacks.Kind> poolOf(AbstractContainerMenu menu, NumenPlayer self) {
         if (menu == null) {
-            return pool;
+            return List.of();
         }
+        List<ItemStack> stacks = new ArrayList<>();
         for (Slot slot : menu.slots) {
-            if (slot.container != self.getInventory() || slot.getContainerSlot() >= 36) {
+            if (slot.container != self.getInventory()) {
+                continue;
+            }
+            int containerSlot = slot.getContainerSlot();
+            if (containerSlot < 0 || containerSlot >= PlayerInv.BUILDABLE_SLOTS) {
                 continue;
             }
             ItemStack s = slot.getItem();
             if (!s.isEmpty()) {
-                pool.merge(s.getItem(), s.getCount(), Integer::sum);
+                stacks.add(s);
             }
         }
-        return pool;
+        return Stacks.kinds(stacks);
     }
 
-    /** Put {@code n} of {@code item} into one grid cell via clicks; returns how many landed. */
+    private static Map<Item, Long> itemTotals(List<Stacks.Kind> pool) {
+        Map<Item, Long> totals = new HashMap<>();
+        for (Stacks.Kind kind : pool) {
+            totals.merge(kind.sample().getItem(), (long) kind.count(), Long::sum);
+        }
+        return totals;
+    }
+
+    /** Put {@code n} of the stack kind matching {@code sample} into one grid cell via clicks; returns how many landed. */
     private static int placeIntoCell(AbstractContainerMenu menu, NumenPlayer self, int cellIdx,
-                                     Item item, Ingredient ing, int n) {
+                                     ItemStack sample, Ingredient ing, int n) {
         int placed = 0;
         int guard = 0;
         while (placed < n && guard++ < 40) {
             int src = -1;
             for (Slot slot : menu.slots) {
-                if (slot.container != self.getInventory() || slot.getContainerSlot() >= 36) {
+                if (slot.container != self.getInventory()) {
+                    continue;
+                }
+                int containerSlot = slot.getContainerSlot();
+                if (containerSlot < 0 || containerSlot >= PlayerInv.BUILDABLE_SLOTS) {
                     continue;
                 }
                 ItemStack s = slot.getItem();
-                if (!s.isEmpty() && s.is(item) && ing.test(s)) {
+                if (!s.isEmpty() && Stacks.sameKind(sample, s) && ing.test(s)) {
                     src = slot.index;
                     break;
                 }
@@ -442,32 +624,22 @@ public final class CraftOps {
         return placed;
     }
 
-    /** Shift every non-empty grid cell back into the inventory. */
-    private static void sweepGrid(AbstractContainerMenu menu, NumenPlayer self, Grid grid) {
+    /** Shift every non-empty grid cell back into the inventory; returns any stacks that could not fit. */
+    private static List<String> sweepGrid(AbstractContainerMenu menu, NumenPlayer self, Grid grid) {
+        List<String> leftovers = new ArrayList<>();
         if (menu == null || grid == null) {
-            return;
+            return leftovers;
         }
         for (int idx : grid.cells()) {
             if (idx >= 0 && idx < menu.slots.size() && !menu.slots.get(idx).getItem().isEmpty()) {
                 menu.clicked(idx, 0, ClickType.QUICK_MOVE, self);
+                ItemStack after = menu.slots.get(idx).getItem();
+                if (!after.isEmpty()) {
+                    leftovers.add(after.getCount() + "x "
+                            + BuiltInRegistries.ITEM.getKey(after.getItem()).getPath());
+                }
             }
         }
-    }
-
-    /** Park a carried stack into a free main-inventory slot; false if none accepts it. */
-    private static boolean settleCarried(AbstractContainerMenu menu, NumenPlayer self) {
-        if (menu.getCarried().isEmpty()) {
-            return true;
-        }
-        for (Slot slot : menu.slots) {
-            if (slot.container != self.getInventory() || slot.getContainerSlot() >= 36) {
-                continue;
-            }
-            if (slot.getItem().isEmpty()) {
-                menu.clicked(slot.index, 0, ClickType.PICKUP, self);
-                return menu.getCarried().isEmpty();
-            }
-        }
-        return false;
+        return leftovers;
     }
 }

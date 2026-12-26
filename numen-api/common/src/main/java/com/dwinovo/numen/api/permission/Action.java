@@ -25,8 +25,17 @@ import java.util.TreeSet;
  * @param item    放/丢的物品;规划期还不知道会用哪种耗材时为 null
  * @param command 执行的游戏指令;其余动作为 null
  * @param count   丢的件数(征询清单上写的就是它);其余动作是 1
+ * @param digPurpose 挖掘的是指定位置、扫描到的采集目标还是开路障碍。非挖掘动作忽略此字段。
  */
-public record Action(Verb kind, BlockPos pos, BlockState state, Entity entity, Item item, CommandLine command, int count) {
+public record Action(Verb kind, BlockPos pos, BlockState state, Entity entity, Item item, CommandLine command, int count,
+                     DigPurpose digPurpose) {
+
+    public enum DigPurpose { TARGET, HARVEST, CLEAR_PATH }
+
+    /** 保留插件直接构造动作的入口。没有附带用途的动作按指名一格处理。 */
+    public Action(Verb kind, BlockPos pos, BlockState state, Entity entity, Item item, CommandLine command, int count) {
+        this(kind, pos, state, entity, item, command, count, DigPurpose.TARGET);
+    }
 
     /**
      * 一条游戏指令。规则按根名认它({@code command(setblock)}),认的是 {@link #names}:她打的那个根,连同服务器
@@ -48,7 +57,11 @@ public record Action(Verb kind, BlockPos pos, BlockState state, Entity entity, I
     }
 
     public static Action breakBlock(BlockPos pos, BlockState state) {
-        return new Action(Verb.BREAK, pos, state, null, null, null, 1);
+        return breakBlock(pos, state, DigPurpose.TARGET);
+    }
+
+    public static Action breakBlock(BlockPos pos, BlockState state, DigPurpose purpose) {
+        return new Action(Verb.BREAK, pos, state, null, null, null, 1, purpose);
     }
 
     /** @param item 要放的物品;规划期未定时传 null */

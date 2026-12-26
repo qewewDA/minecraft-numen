@@ -2,6 +2,7 @@ package com.dwinovo.numen.plugins.minecraft.act;
 
 import com.dwinovo.numen.api.NumenApi;
 import com.dwinovo.numen.api.Questions;
+import com.dwinovo.numen.api.entity.BlockWriter;
 import com.dwinovo.numen.api.entity.Mouse;
 import com.dwinovo.numen.api.entity.Replaceable;
 import com.dwinovo.numen.api.permission.Action;
@@ -15,6 +16,7 @@ import net.minecraft.world.item.FlintAndSteelItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 
@@ -62,6 +64,19 @@ public final class VanillaClicks {
 
     /** 把这一叠往 {@code at} 那一格放的那一个动作;{@code at} 为 null(放不下、没碰上)就没有。 */
     private static List<Action> placing(ServerPlayer body, BlockPos at, ItemStack stack) {
-        return at == null ? List.of() : List.of(Action.place(at, body.serverLevel().getBlockState(at), stack.getItem()));
+        if (at == null) return List.of();
+        var level = body.serverLevel();
+        Action first = Action.place(at, level.getBlockState(at), stack.getItem());
+        if (stack.getItem() instanceof BlockItem item) {
+            var desired = item.getBlock().defaultBlockState();
+            if (desired.hasProperty(BlockStateProperties.BED_PART) && desired.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+                desired = desired.setValue(BlockStateProperties.HORIZONTAL_FACING, body.getDirection());
+            }
+            BlockPos other = BlockWriter.otherHalfOf(at, desired);
+            if (other != null) {
+                return List.of(first, Action.place(other, level.getBlockState(other), stack.getItem()));
+            }
+        }
+        return List.of(first);
     }
 }

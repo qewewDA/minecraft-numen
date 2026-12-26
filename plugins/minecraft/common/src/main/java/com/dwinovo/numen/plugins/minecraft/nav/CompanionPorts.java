@@ -84,13 +84,15 @@ public final class CompanionPorts {
     }
 
     /** 按 {@code spec} 与她此刻的身体、端口组一份成本模型:估一格挖多久、许不许挖,与寻路用的是同一份定价。 */
-    static CostModel model(NumenPlayer player, RouteSpec spec) {
-        return CostModel.of(spec, Snapshots.of(player), terrain(player), materials(player, ThrowawayBlocks.factory()),
+    static CostModel model(NumenPlayer player, RouteSpec spec,
+                           java.util.function.Function<net.minecraft.core.BlockPos, com.dwinovo.numen.api.permission.Action.DigPurpose> purpose) {
+        return CostModel.of(spec, Snapshots.of(player), new GateTerrain(Permission.gateFor(player), purpose),
+                materials(player, ThrowawayBlocks.factory()),
                 dangers(player));
     }
 
     private static TerrainPolicy terrain(NumenPlayer player) {
-        return new GateTerrain(Permission.gateFor(player));
+        return new GateTerrain(Permission.gateFor(player), pos -> com.dwinovo.numen.api.permission.Action.DigPurpose.CLEAR_PATH);
     }
 
     private static Materials materials(NumenPlayer player, List<Item> materials) {

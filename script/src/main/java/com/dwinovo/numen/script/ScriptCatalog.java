@@ -128,9 +128,15 @@ public record ScriptCatalog(Map<String, Map<String, Function>> tables, ModuleSou
     private Map<String, Object> fields(Map<?, ?> map, ScriptType.Class c,
                                        java.util.function.BiFunction<ScriptType.Class, Object, Object> wrap) {
         java.util.List<ScriptType.Field> all = new java.util.ArrayList<>(c.fields());
-        for (ScriptType.Class up = c.parent() == null ? null : classes.get(c.parent()); up != null;
-             up = up.parent() == null ? null : classes.get(up.parent())) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        seen.add(c.name());
+        for (String parent = c.parent(); parent != null && seen.add(parent); ) {
+            ScriptType.Class up = classes.get(parent);
+            if (up == null) {
+                break;
+            }
             all.addAll(up.fields());
+            parent = up.parent();
         }
         return fields(map, all, wrap);
     }

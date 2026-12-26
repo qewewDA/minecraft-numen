@@ -386,4 +386,28 @@ class TextFieldTest {
         assertEquals(2, host.get().cursor());
         assertFalse(f.keyPressed(KeyCodes.LEFT, 0), "其余编辑键照旧落到宿主控件");
     }
+
+    @Test
+    void surrogatePairsMoveAndDeleteAsWholeCodePointsInMemoryMode() {
+        UiRoot root = new UiRoot();
+        TextField f = focusedField("a🌲b", new AtomicReference<>(), root);
+        f.keyPressed(KeyCodes.LEFT, 0);   // 跳过 b
+        f.keyPressed(KeyCodes.LEFT, 0);   // 跳过整个 🌲
+        assertEquals(1, f.cursor());
+        f.keyPressed(KeyCodes.DELETE, 0); // 删掉整个 🌲
+        assertEquals("ab", f.value());
+        assertEquals(1, f.cursor());
+        f.setValue("a🌲b");
+        f.cursorToEnd();
+        f.keyPressed(KeyCodes.LEFT, 0);
+        f.keyPressed(KeyCodes.BACKSPACE, 0);
+        assertEquals("ab", f.value());
+        assertEquals(1, f.cursor());
+    }
+
+    @Test
+    void multilineScrollRequiresPointerInsideBounds() {
+        TextField f = multiline("1\n2\n3\n4\n5\n6\n7", 58);
+        assertFalse(f.mouseScrolled(200, 200, 1));
+    }
 }

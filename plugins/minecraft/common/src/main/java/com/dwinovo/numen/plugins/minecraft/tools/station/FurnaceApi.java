@@ -63,7 +63,8 @@ public final class FurnaceApi {
     }
 
     private static Pending<Integer> load(ServerCall call, Load args, int[] slots, String role) {
-        Move put = Move.put(args.item().in(call.her().getInventory(), call.her().level().registryAccess()), args.count().orElse(null), slots, role);
+        Integer count = Stations.count("count", args.count());
+        Move put = Move.put(args.item().in(call.her().getInventory(), call.her().level().registryAccess()), count, slots, role);
         return Stations.at(call, args.furnace(), AbstractFurnaceMenu.class, KIND, List.of(put), () -> put.moved().count());
     }
 

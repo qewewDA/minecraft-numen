@@ -221,4 +221,19 @@ class GroupsTest {
             assertEquals(0L, (long) db.read(r -> r.queryOne("SELECT COUNT(*) AS n FROM social_message_parties", x -> x.getLong("n"))).orElseThrow());
         }
     }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aPersonSharingTheLeadsIdLeavingDoesNotResetTheLead(Engine engine, @TempDir Path dir) throws Exception {
+        try (TestDb db = new TestDb(engine, dir, Social.SCHEMA)) {
+            group(db, "g", ALICE, person(BOB), MAID_C, person("maidC"));
+            db.run(tx -> Groups.setResponder(tx, "g", ALICE, Responder.lead("maidC")));
+
+            db.run(tx -> Groups.leave(tx, DIRECTORY, "g", "maidC", NOW));
+            assertEquals(Responder.lead("maidC"), db.read(r -> Chats.require(r, "g")).responder());
+
+            db.run(tx -> Groups.leave(tx, DIRECTORY, "g", BOB, NOW));
+            assertEquals(Responder.everyone(), db.read(r -> Chats.require(r, "g")).responder());
+        }
+    }
 }

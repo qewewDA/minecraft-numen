@@ -41,7 +41,10 @@ final class CuriosGear implements GearSource {
         for (ICurioStacksHandler h : inv.getCurios().values()) {
             if (h.isVisible()) handlers.add(h);
         }
-        handlers.sort(Comparator.comparingInt(h -> types.get(h.getIdentifier()).getOrder()));
+        handlers.sort(Comparator.comparingInt(h -> {
+            ISlotType type = types.get(h.getIdentifier());
+            return type == null ? Integer.MAX_VALUE : type.getOrder();
+        }));
         List<GearSlot> out = new ArrayList<>();
         for (ICurioStacksHandler h : handlers) {
             for (int i = 0; i < h.getSlots(); i++) {

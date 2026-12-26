@@ -305,17 +305,17 @@ public final class OpenAIResponsesProvider implements LlmProvider {
             case "response.output_item.added" -> {
                 JsonObject item = obj(chunk, "item");
                 if (item != null && "function_call".equals(str(item, "type"))) {
-                    StreamAccumulator.ToolCallBuilder b = acc.toolCallAt(intOf(chunk, "output_index"));
+                    StreamAccumulator.ToolCallBuilder b = acc.toolCallAt(ProviderJson.intField(chunk, "output_index"));
                     b.id = str(item, "call_id");
                     b.name = str(item, "name");
                     b.arguments.append(str(item, "arguments"));
                 }
             }
             case "response.function_call_arguments.delta" ->
-                    acc.toolCallAt(intOf(chunk, "output_index")).arguments.append(str(chunk, "delta"));
+                    acc.toolCallAt(ProviderJson.intField(chunk, "output_index")).arguments.append(str(chunk, "delta"));
             case "response.function_call_arguments.done" -> {
                 if (chunk.has("arguments")) {
-                    replaceArguments(acc.toolCallAt(intOf(chunk, "output_index")), str(chunk, "arguments"));
+                    replaceArguments(acc.toolCallAt(ProviderJson.intField(chunk, "output_index")), str(chunk, "arguments"));
                 }
             }
             // item 只有在 done 里才是完整的(思考带 id 与加密内容,工具调用带最终参数),原样收着
@@ -344,7 +344,12 @@ public final class OpenAIResponsesProvider implements LlmProvider {
                         : details != null ? "incomplete: " + str(details, "reason")
                         : "Unknown error (no error details in response)";
             }
-            case "error" -> acc.failure = "Error Code " + str(chunk, "code") + ": " + str(chunk, "message");
+            case "error" -> {
+                JsonObject nested = obj(chunk, "error");
+                String code = nested != null ? orElse(str(nested, "code"), str(chunk, "code")) : str(chunk, "code");
+                String message = nested != null ? orElse(str(nested, "message"), str(chunk, "message")) : str(chunk, "message");
+                acc.failure = "Error Code " + code + ": " + message;
+            }
             default -> { }
         }
         acc.chunkCount++;
@@ -356,7 +361,7 @@ public final class OpenAIResponsesProvider implements LlmProvider {
             case "message" -> acc.mergeExtraJson(ITEM_IDS, singleton(idOf(item)));
             case "function_call" -> {
                 acc.mergeExtraJson(ITEM_IDS, singleton(idOf(item)));
-                StreamAccumulator.ToolCallBuilder b = acc.toolCallAt(intOf(chunk, "output_index"));
+                StreamAccumulator.ToolCallBuilder b = acc.toolCallAt(ProviderJson.intField(chunk, "output_index"));
                 b.id = str(item, "call_id");
                 b.name = str(item, "name");
                 if (item.has("arguments")) {
@@ -505,9 +510,5 @@ public final class OpenAIResponsesProvider implements LlmProvider {
 
     private static JsonObject obj(JsonObject o, String key) {
         return o != null && o.has(key) && o.get(key).isJsonObject() ? o.getAsJsonObject(key) : null;
-    }
-
-    private static int intOf(JsonObject o, String key) {
-        return o != null && o.has(key) && o.get(key).isJsonPrimitive() ? o.get(key).getAsInt() : 0;
     }
 }

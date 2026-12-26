@@ -57,6 +57,12 @@ public final class QueueBook {
                 r -> r.getInt("n"), companion).orElseThrow();
     }
 
+    /** 同伴队列发出过的最后一个编号;从未发过是 0。 */
+    public static long lastSeq(Reads reads, String companion) {
+        return reads.queryOne("SELECT last_seq FROM queue_counters WHERE companion = ?",
+                r -> r.getLong("last_seq"), companion).orElse(0L);
+    }
+
     /** 删掉这些编号的条目,返回其中真有的个数;不在队列里的编号被忽略。 */
     public static int remove(Tx tx, String companion, Collection<Long> seqs) {
         int removed = 0;

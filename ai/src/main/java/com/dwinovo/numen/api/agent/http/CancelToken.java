@@ -28,8 +28,23 @@ public final class CancelToken {
             toRun = List.copyOf(actions);
             actions.clear();
         }
+        Throwable failure = null;
         for (Runnable action : toRun) {
-            action.run();
+            try {
+                action.run();
+            } catch (Throwable ex) {
+                if (failure == null) {
+                    failure = ex;
+                } else {
+                    failure.addSuppressed(ex);
+                }
+            }
+        }
+        if (failure instanceof RuntimeException re) {
+            throw re;
+        }
+        if (failure instanceof Error err) {
+            throw err;
         }
     }
 

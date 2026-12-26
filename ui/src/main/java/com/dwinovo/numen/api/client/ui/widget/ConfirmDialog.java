@@ -29,6 +29,7 @@ public final class ConfirmDialog implements UiRoot.Overlay {
     private Button confirm;
     private List<String> lines;
     private List<String> detailLines;
+    private int linesW = -1;
 
     // 渲染时缓存的几何
     private int cardX, cardY, cardW, cardH;
@@ -59,12 +60,13 @@ public final class ConfirmDialog implements UiRoot.Overlay {
             if (onConfirm != null) onConfirm.run();
         });
         this.lines = null;
+        this.linesW = -1;
         box.show();
         root.openOverlay(this);
     }
 
     public boolean isOpen() {
-        return root != null && root.hasOverlay();
+        return box.shown();
     }
 
     @Override
@@ -82,12 +84,11 @@ public final class ConfirmDialog implements UiRoot.Overlay {
 
     private void draw(IDrawSurface s, NumenTheme.Colors c, int mouseX, int mouseY, long nowMs) {
         cardW = Math.min(DialogBox.WIDTH, dimW);
-        int textW = cardW - DialogBox.PAD_X * 2;
-        if (lines == null) {
+        int textW = Math.max(0, cardW - DialogBox.PAD_X * 2);
+        if (lines == null || linesW != textW) {
+            linesW = textW;
             lines = TextWrap.wrap(message, textW, s::textWidth, 3);
-        }
-        if (detail != null && detailLines == null) {
-            detailLines = TextWrap.wrap(detail, textW, s::textWidth, 3);
+            detailLines = detail == null ? null : TextWrap.wrap(detail, textW, s::textWidth, 3);
         }
         int detailH = detailLines == null ? 0 : DETAIL_GAP + detailLines.size() * s.lineHeight();
         cardH = DialogBox.TEXT_TOP + lines.size() * s.lineHeight() + detailH + DialogBox.TEXT_BOTTOM

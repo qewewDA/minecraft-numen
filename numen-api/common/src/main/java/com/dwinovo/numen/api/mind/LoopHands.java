@@ -14,7 +14,6 @@ import com.dwinovo.numen.api.permission.ConsentAnswer;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -55,7 +54,8 @@ public final class LoopHands implements ExternalHands {
     private final ConsentVenues venues;
     /** 渠道来访着的同伴:她的回话与征询回到那个渠道,直到她这一轮说完。 */
     private final Map<UUID, McpChannels.Channel> visits = new ConcurrentHashMap<>();
-    private final Set<UUID> listening = ConcurrentHashMap.newKeySet();
+    /** 按实例记下已经绑过监听的大脑:同一条连接上重建 LoopHost 后重新绑定并清掉旧来访。 */
+    private final Map<UUID, LoopHost> listening = new ConcurrentHashMap<>();
 
     /**
      * @param brains 这条连接上的大脑
@@ -201,19 +201,41 @@ public final class LoopHands implements ExternalHands {
             if (host == null) {
                 return false;
             }
-            // 先开来访再送话:话一进收件箱内核就可能开轮
-            visits.put(companion, channel);
-            if (listening.add(companion)) {
-                host.visiting(() -> visits.containsKey(companion));
-                host.subscribe(event -> heard(companion, event));
+            LoopHost bound = listening.get(companion);
+            if (bound != host) {
+                // 同一条连接上大脑重建过:旧宿主不会再发 RunEnded,先清掉旧来访,再把监听接到新宿主上
+                visits.remove(companion);
+                listening.put(companion, host);
+                try {
+                    host.visiting(() -> visits.containsKey(companion));
+                    host.subscribe(event -> heard(companion, host, event));
+                } catch (RuntimeException ex) {
+                    listening.remove(companion, host);
+                    throw ex;
+                }
             }
-            host.submitPrompt(text);
-            return true;
+            // 先开来访再送话:话一进收件箱内核就可能开轮
+            McpChannels.Channel previous = visits.put(companion, channel);
+            try {
+                // submitPrompt 返回的是 loop.phase() != Phase.MODEL(消息已交给队列,不是入队成败);只有抛出才是真没送进去
+                host.submitPrompt(text);
+                return true;
+            } catch (RuntimeException ex) {
+                if (previous == null) {
+                    visits.remove(companion, channel);
+                } else {
+                    visits.replace(companion, channel, previous);
+                }
+                throw ex;
+            }
         });
     }
 
     /** 来访着的渠道收她说的话;她这一轮收了(不论怎么收的),来访就收了。 */
-    private void heard(UUID companion, LoopEvent event) {
+    private void heard(UUID companion, LoopHost source, LoopEvent event) {
+        if (listening.get(companion) != source) {
+            return;
+        }
         McpChannels.Channel channel = visits.get(companion);
         if (channel == null) {
             return;

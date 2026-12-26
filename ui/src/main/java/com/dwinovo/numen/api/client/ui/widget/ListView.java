@@ -162,7 +162,7 @@ public final class ListView<T> extends Widget {
         int hoveredRow = contains(mouseX, mouseY) ? rowAt(mouseY) : -1;
         if (hoveredRow >= 0 && !hoverable.test(hoveredRow)) hoveredRow = -1;
         // 行悬停底统一在这画(短过渡淡入淡出),渲染回调只画内容。
-        long dt = lastFrameMs < 0 ? 1000 : nowMs - lastFrameMs;
+        long dt = lastFrameMs < 0 ? 1000 : Math.max(0L, nowMs - lastFrameMs);
         lastFrameMs = nowMs;
         if (hoveredRow >= 0 && hoveredRow != hoverRow) {
             hoverRow = hoveredRow;
@@ -189,9 +189,11 @@ public final class ListView<T> extends Widget {
         s.popScissor();
 
         double max = maxScroll();
-        if (max > 0) {   // 滚动条:轨道隐形,只画拇指
-            int barH = Math.max(10, (int) ((double) h * h / tops[items.size()]));
-            int barY = y + (int) ((h - barH) * (scrollY / max));
+        int totalH = tops[items.size()];
+        if (max > 0 && h > 0 && totalH > 0) {   // 滚动条:轨道隐形,只画拇指
+            int barH = Math.min(h, Math.max(10, (int) ((double) h * h / totalH)));
+            double ratio = Math.max(0.0, Math.min(1.0, scrollY / max));
+            int barY = y + (int) ((h - barH) * ratio);
             s.fillRect(x + w - NumenStyle.SCROLLBAR_W, barY, NumenStyle.SCROLLBAR_W, barH, c.divider());
         }
     }

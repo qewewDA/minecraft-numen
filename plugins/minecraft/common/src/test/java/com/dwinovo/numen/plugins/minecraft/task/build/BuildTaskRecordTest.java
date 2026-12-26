@@ -327,4 +327,18 @@ class BuildTaskRecordTest {
         assertEquals(2, BuildOrder.estimatedTicks(31));
         assertEquals(547, BuildOrder.estimatedTicks(16384));
     }
+
+    @Test void placementChecksBothCellsBeforeWritingAcrossABoundary() {
+        BlockPos at = new BlockPos(1, 80, 3);
+        var air = Blocks.AIR.defaultBlockState();
+        var bed = Blocks.RED_BED.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.EAST);
+        var actions = com.dwinovo.numen.api.entity.BlockWriter.placementActions(at, bed, Items.RED_BED, p -> air);
+        assertEquals(List.of(at, at.east()), actions.stream().map(a -> a.pos()).toList());
+        assertTrue(actions.stream().allMatch(a -> a.kind() == com.dwinovo.numen.permission.Verb.PLACE));
+        var door = com.dwinovo.numen.api.entity.BlockWriter.placementActions(at, Blocks.OAK_DOOR.defaultBlockState(),
+                Items.OAK_DOOR, p -> p.equals(at) ? air : Blocks.STONE.defaultBlockState());
+        assertEquals(List.of(at, at.above(), at.above()), door.stream().map(a -> a.pos()).toList());
+        assertEquals(com.dwinovo.numen.permission.Verb.BREAK, door.get(1).kind());
+        assertEquals(com.dwinovo.numen.permission.Verb.PLACE, door.get(2).kind());
+    }
 }

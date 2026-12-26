@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -188,6 +189,59 @@ class StreamBookTest {
             assertEquals(0L, (long) db.read(r -> StreamBook.lastSeq(r, "a1")));
             assertEquals(2L, (long) db.read(r -> StreamBook.lastSeq(r, "b1")));
             assertEquals(List.of(new SessionInfo("b1", 2)), db.read(r -> StreamBook.sessions(r, BOB)));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void deletePicturesExceptRejectsNullKeepAndNullElements(Engine engine, @TempDir Path dir) throws Exception {
+        try (TestDb db = new TestDb(engine, dir, StreamBook.schema(tx -> { }))) {
+            db.run(tx -> {
+                StreamBook.begin(tx, ALICE, "a1", 1);
+                StreamBook.putPicture(tx, "a1", "p1", "image/jpeg", new byte[] {1}, 5);
+                StreamBook.putPicture(tx, "a1", "p2", "image/jpeg", new byte[] {2}, 6);
+            });
+            assertFailsWith(NullPointerException.class,
+                    () -> db.write(tx -> StreamBook.deletePicturesExcept(tx, ALICE, null)));
+            assertFailsWith(NullPointerException.class,
+                    () -> db.write(tx -> StreamBook.deletePicturesExcept(tx, ALICE, Arrays.asList("p1", null))));
+            assertEquals("a1", db.read(r -> StreamBook.picture(r, "p1")).orElseThrow().session());
+            assertEquals("a1", db.read(r -> StreamBook.picture(r, "p2")).orElseThrow().session());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void deletePicturesExceptBatchesMoreThanAThousandIds(Engine engine, @TempDir Path dir) throws Exception {
+        try (TestDb db = new TestDb(engine, dir, StreamBook.schema(tx -> { }))) {
+            int total = 1200;
+            int keptCount = 100;
+            db.run(tx -> {
+                StreamBook.begin(tx, ALICE, "a1", 1);
+                StreamBook.begin(tx, BOB, "b1", 2);
+                StreamBook.putPicture(tx, "b1", "pb", "image/jpeg", new byte[] {9}, 1);
+                for (int i = 0; i < total; i++) {
+                    StreamBook.putPicture(tx, "a1", "p" + i, "image/jpeg", new byte[] {(byte) i}, i);
+                }
+            });
+            List<String> keep = new ArrayList<>();
+            for (int i = 0; i < keptCount; i++) {
+                keep.add("p" + i);
+            }
+            for (int i = 0; i < 1000; i++) {
+                keep.add("missing" + i);
+            }
+
+            assertEquals(total - keptCount, (int) db.write(tx -> StreamBook.deletePicturesExcept(tx, ALICE, keep)));
+            assertEquals("a1", db.read(r -> StreamBook.picture(r, "p0")).orElseThrow().session());
+            assertEquals("a1", db.read(r -> StreamBook.picture(r, "p99")).orElseThrow().session());
+            assertEquals(Optional.empty(), db.read(r -> StreamBook.picture(r, "p100")));
+            assertEquals(Optional.empty(), db.read(r -> StreamBook.picture(r, "p1199")));
+            assertEquals("b1", db.read(r -> StreamBook.picture(r, "pb")).orElseThrow().session());
+
+            assertEquals(keptCount, (int) db.write(tx -> StreamBook.deletePicturesExcept(tx, ALICE, List.of())));
+            assertEquals(Optional.empty(), db.read(r -> StreamBook.picture(r, "p0")));
+            assertEquals("b1", db.read(r -> StreamBook.picture(r, "pb")).orElseThrow().session());
         }
     }
 }

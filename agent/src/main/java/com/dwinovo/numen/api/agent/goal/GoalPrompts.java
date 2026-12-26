@@ -42,7 +42,7 @@ public final class GoalPrompts {
 
     /** 这条 user 消息是不是设定目标那一刻交给她的那条({@link #directive})。 */
     public static boolean isDirective(String userContent) {
-        return userContent.startsWith(DIRECTIVE_OPENING);
+        return userContent != null && userContent.startsWith(DIRECTIVE_OPENING);
     }
 
     /** 评估员说还没达成时塞回对话的那一句,原文照 Claude Code:她接着跑。 */
@@ -120,14 +120,26 @@ public final class GoalPrompts {
         for (String line : text.split("\n")) {
             String t = line.strip();
             // NOT_MET 里含着 MET:先认长的、再认短的。
-            if (t.regionMatches(true, 0, NOT_MET, 0, NOT_MET.length())) {
+            if (hasPrefix(t, NOT_MET)) {
                 return new Verdict(false, tail(t, NOT_MET));
             }
-            if (t.regionMatches(true, 0, MET, 0, MET.length())) {
+            if (hasPrefix(t, MET)) {
                 return new Verdict(true, tail(t, MET));
             }
         }
         return new Verdict(false, text.isEmpty() ? "cannot tell (the evaluator gave no answer)" : text);
+    }
+
+    /** 前缀后面必须是行尾、空白或冒号,避免把 "Metrics ..." / "Method ..." 误判成 MET。 */
+    private static boolean hasPrefix(String line, String prefix) {
+        if (!line.regionMatches(true, 0, prefix, 0, prefix.length())) {
+            return false;
+        }
+        if (line.length() == prefix.length()) {
+            return true;
+        }
+        char next = line.charAt(prefix.length());
+        return Character.isWhitespace(next) || next == ':' || next == '：';
     }
 
     /** 去掉前缀和它后面的冒号/空白。 */

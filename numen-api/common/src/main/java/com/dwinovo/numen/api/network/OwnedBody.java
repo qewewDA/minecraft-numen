@@ -34,12 +34,24 @@ public final class OwnedBody {
     public static NumenPlayer of(MinecraftServer server, UUID ownerUuid, UUID entityUuid, Consumer<String> refuse) {
         NumenPlayer companion = NumenPlayer.findByUuid(server, entityUuid);
         if (companion == null) {
+            CompanionRegistry.Entry reg = CompanionRegistry.get(server).find(entityUuid);
+            // 先查归属再对账:不能替非主人唤起休眠的同伴,也不能把 removedFor() 透给非主人
+            if (reg != null && (reg.owner() == null || !reg.owner().equals(ownerUuid))) {
+                refuse.accept("not her owner");
+                return null;
+            }
             // 该在线的她由对账带回来(登入的那一刻还没轮到推迟的对账时,这一问就是它的时机);留在外面的回来只能是主人再召唤
             // (Companions.summon),不是一个包把她拉起来
             Companions.reconcileCompanion(server, entityUuid);
             companion = NumenPlayer.findByUuid(server, entityUuid);
-            CompanionRegistry.Entry reg = CompanionRegistry.get(server).find(entityUuid);
+            if (companion == null) {
+                reg = CompanionRegistry.get(server).find(entityUuid);
+            }
             if (companion == null && reg != null) {
+                if (reg.owner() == null || !reg.owner().equals(ownerUuid)) {
+                    refuse.accept("not her owner");
+                    return null;
+                }
                 if (reg.outside().server()) {
                     refuse.accept("she was removed from the server (" + reg.removedFor() + "); she only comes back when her owner summons her again");
                     return null;

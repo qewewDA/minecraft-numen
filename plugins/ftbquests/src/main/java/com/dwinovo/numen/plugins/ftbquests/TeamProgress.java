@@ -16,6 +16,9 @@ final class TeamProgress {
     private TeamProgress() {}
 
     static Optional<TeamData> of(BaseQuestFile file, ServerPlayer her) {
+        if (file == null || !FTBTeamsAPI.api().isManagerLoaded()) {
+            return Optional.empty();
+        }
         return FTBTeamsAPI.api().getManager().getTeamForPlayer(her)
                 .map(team -> file.getNullableTeamData(team.getId()));
     }

@@ -102,6 +102,10 @@ public final class BuildCompanionTask extends AbstractCompanionTask<BuildTaskRec
 
     private String note = "done";
 
+    /** finish() 计算后的缺料摘要与未放置清单缓存,供 value() 复用避免重复扫图。 */
+    private Map<Item, Integer> cachedShortfall;
+    private List<BuildOutstanding.Unplaced> cachedOutstanding;
+
     /** 开工前要问主人的清单(这一次要放的格里裁决为要问的)。 */
     private List<com.dwinovo.numen.api.permission.ConsentItem> consentItems = List.of();
 
@@ -366,9 +370,13 @@ public final class BuildCompanionTask extends AbstractCompanionTask<BuildTaskRec
             return null;
         }
 
-        // 落没落成由她的手(经 BuildPlacer)看世界判:写不进去(超出建造高度)是世界没变,不记账;主人不许、要问的这一格不动
+        // 落没落成由她的手(经 BuildPlacer)看世界判:写不进去(超出建造高度)是世界没变,不记账;主人不许、要问的这一格不动;
+        // 返回 null 仅因同刻竞态材料刚用完,记为缺料
         BuildPlacer.Placement placement = placer.place(target, cost);
-        if (placement == null || placement.write() instanceof BlockWriter.Write.Unchanged) {
+        if (placement == null) {
+            return missed(pos, BuildOutstanding.Cause.SHORT_OF_MATERIAL, null);
+        }
+        if (placement.write() instanceof BlockWriter.Write.Unchanged) {
             return missed(pos, BuildOutstanding.Cause.REFUSED, null);
         }
         if (placement.write() instanceof BlockWriter.Write.Refused) {
@@ -417,8 +425,11 @@ public final class BuildCompanionTask extends AbstractCompanionTask<BuildTaskRec
             List<String> around = new ArrayList<>();
             for (net.minecraft.core.Direction side : net.minecraft.core.Direction.values()) {
                 BlockPos beside = pos.relative(side);
+                String neighbor = player.level().isLoaded(beside)
+                        ? BuildOutstanding.name(player.level().getBlockState(beside).getBlock())
+                        : "unloaded";
                 around.add(side.getName() + " " + com.dwinovo.numen.api.permission.Listing.coords(beside) + " is "
-                        + BuildOutstanding.name(player.level().getBlockState(beside).getBlock()));
+                        + neighbor);
             }
             return id + " at " + at + " cannot stay there — nothing holds it (" + String.join(", ", around) + ")";
         }
@@ -471,12 +482,16 @@ public final class BuildCompanionTask extends AbstractCompanionTask<BuildTaskRec
      */
     private TaskState finish() {
         player.controls().stop();
+        cachedShortfall = r.consumeMaterials
+                ? ledger.shortfallAgainstInventory(ledger.remainingNeed()) : Map.of();
         if (r.completed() + skippedCells < r.targets.size()) {
-            note = BuildOutstanding.sentence(outstanding());
+            cachedOutstanding = outstanding(cachedShortfall);
+            note = BuildOutstanding.sentence(cachedOutstanding);
             return TaskState.SUCCESS;
         }
         fixtures.nudgeSurroundingWater(siteMin, siteMax);
         show.celebrate(siteMin, siteMax);
+        cachedOutstanding = outstanding(cachedShortfall);
         {
             // 几种交代要并列,不能互相吃掉:两件事同时发生时回执不能只说一半。
             List<String> notes = new ArrayList<>();
@@ -666,10 +681,12 @@ public final class BuildCompanionTask extends AbstractCompanionTask<BuildTaskRec
      */
     @Override
     protected Placed value() {
-        Map<Item, Integer> shortfall = r.consumeMaterials
-                ? ledger.shortfallAgainstInventory(ledger.remainingNeed()) : Map.of();
+        Map<Item, Integer> shortfall = cachedShortfall != null ? cachedShortfall
+                : (r.consumeMaterials ? ledger.shortfallAgainstInventory(ledger.remainingNeed()) : Map.of());
+        List<BuildOutstanding.Unplaced> unplaced = cachedOutstanding != null
+                ? cachedOutstanding : outstanding(shortfall);
         return new Placed(r.targets.size(), r.targets.size() - r.completed() - skippedCells, r.completed(), r.placed(),
-                outstanding(), r.replaced(), r.broken(),
+                unplaced, r.replaced(), r.broken(),
                 siteMin == null ? Optional.empty() : Optional.of(List.of(siteMin, siteMax)),
                 // 施工期间被外力拆毁又补回去的格数:她盖得慢或反复返工,原因在这儿
                 damagedCells > 0 ? Optional.of(damagedCells) : Optional.empty(),
@@ -708,7 +725,7 @@ public final class BuildCompanionTask extends AbstractCompanionTask<BuildTaskRec
      * 此刻没放好的格,按原因分组:轮到过的用当时记下的原因,没轮到的按此刻的情形现判({@link BuildSurvey.State})。
      * 被摘出分母的(让路档位不许、权限不许)是 {@code left_alone}。
      */
-    private List<BuildOutstanding.Unplaced> outstanding() {
+    private List<BuildOutstanding.Unplaced> outstanding(Map<Item, Integer> shortfall) {
         BuildSurvey survey = survey();
         List<BuildOutstanding.Cell> cells = new ArrayList<>();
         for (BuildTaskRecord.Target target : r.targets) {
@@ -746,8 +763,6 @@ public final class BuildCompanionTask extends AbstractCompanionTask<BuildTaskRec
             }
             cells.add(new BuildOutstanding.Cell(cause, target, actual, detail));
         }
-        Map<Item, Integer> shortfall = r.consumeMaterials
-                ? ledger.shortfallAgainstInventory(ledger.remainingNeed()) : Map.of();
         return BuildOutstanding.report(cells, shortfall.isEmpty() ? "" : BuildLedger.summarizeShortfall(shortfall));
     }
 

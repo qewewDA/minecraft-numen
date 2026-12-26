@@ -40,7 +40,7 @@ public final class Disclosure extends Widget {
 
         int tx = x + ARROW + ARROW_GAP;
         int ty = NumenStyle.textTop(y, h);
-        String text = TextClip.fit(s, title, Math.max(0, w - (tx - x)));
+        String text = TextClip.fitWithin(s, title, Math.max(0, w - (tx - x)));
         s.drawText(text, tx, ty, fg, false);
 
         // 标题右边那道细线:把这一节和上面的内容划开,又不用再套一层框
@@ -52,6 +52,7 @@ public final class Disclosure extends Widget {
 
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
+        if (button != 0 || !enabled || !contains(mx, my)) return false;
         reveal.toggle();
         return true;
     }

@@ -23,6 +23,22 @@ public final class TextClip {
         return fit(s::textWidth, text, maxWidth);
     }
 
+    /**
+     * 严格收口到 {@code maxWidth} 像素内:受排版约束的控件用这个,{@code maxWidth <= 0} 表示没有空间,
+     * 返回空串(不会像 {@link #fit} 那样原样放行造成溢出)。
+     */
+    public static String fitWithin(IDrawSurface s, String text, int maxWidth) {
+        return fitWithin(s::textWidth, text, maxWidth);
+    }
+
+    /** 同上,量宽交给调用方给的函数。 */
+    public static String fitWithin(java.util.function.ToIntFunction<String> width, String text, int maxWidth) {
+        if (maxWidth <= 0) {
+            return "";
+        }
+        return fit(width, text, maxWidth);
+    }
+
     /** 同上,量宽交给调用方给的函数——手里只有字体、没有画布的地方(MC 屏幕层)用这个。 */
     public static String fit(java.util.function.ToIntFunction<String> width, String text, int maxWidth) {
         String t = text == null ? "" : text;

@@ -10,8 +10,11 @@ import com.dwinovo.numen.api.db.Upsert;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 她的记录:一只同伴有若干会话,其中一个是"当前"的;会话里是一行一行按 {@code seq} 排的记录。
@@ -70,6 +73,7 @@ public final class StreamBook {
     }
 
     private static final String ROW_COLUMNS = "seq, ts, type, mark, body";
+    private static final int DELETE_BATCH = 500;
 
     private StreamBook() {
     }
@@ -183,20 +187,30 @@ public final class StreamBook {
      * 删掉这位同伴所有会话里编号不在 {@code keep} 里的图;{@code keep} 里有而库里没有的编号不管。
      *
      * @return 删了几张
+     * @throws NullPointerException {@code keep} 为 null 或其中包含 null 编号
      */
     public static int deletePicturesExcept(Tx tx, String companion, Collection<String> keep) {
+        Objects.requireNonNull(keep, "keep");
+        Set<String> kept = new HashSet<>(keep.size());
+        for (String id : keep) {
+            kept.add(Objects.requireNonNull(id, "keep must not contain null"));
+        }
         String owned = "session IN (SELECT id FROM stream_sessions WHERE companion = ?)";
-        if (keep.isEmpty()) {
+        if (kept.isEmpty()) {
             return tx.update("DELETE FROM stream_pictures WHERE " + owned, companion);
         }
-        Object[] params = new Object[1 + keep.size()];
-        params[0] = companion;
-        int next = 1;
-        for (String id : keep) {
-            params[next++] = id;
+        List<String> toDelete = tx.query("SELECT id FROM stream_pictures WHERE " + owned,
+                r -> r.getString("id"), companion).stream()
+                .filter(id -> !kept.contains(id))
+                .toList();
+        int deleted = 0;
+        // 分批删除以避开 SQLite 的单条语句占位符数量上限
+        for (int from = 0; from < toDelete.size(); from += DELETE_BATCH) {
+            List<String> batch = toDelete.subList(from, Math.min(from + DELETE_BATCH, toDelete.size()));
+            deleted += tx.update("DELETE FROM stream_pictures WHERE id IN ("
+                    + String.join(", ", Collections.nCopies(batch.size(), "?")) + ")", batch.toArray());
         }
-        return tx.update("DELETE FROM stream_pictures WHERE " + owned + " AND id NOT IN ("
-                + String.join(", ", Collections.nCopies(keep.size(), "?")) + ")", params);
+        return deleted;
     }
 
     /** 同伴的一切:她的会话、会话里的行、会话的图、当前指针。 */

@@ -96,12 +96,12 @@ public final class TraceRecorder {
     }
 
     /** 正在写的这一段。 */
-    public Path file() {
+    public synchronized Path file() {
         return log.file();
     }
 
     /** 一次模型请求,{@code body} 是这一轮其余的字段({@code run}/{@code n} 由本类补)。 */
-    public void turn(long runId, int n, JsonObject body) {
+    public synchronized void turn(long runId, int n, JsonObject body) {
         if (lastBill != null && lastBill.run == runId && n > 1) {
             JsonObject bill = new JsonObject();
             bill.addProperty("ms", lastBill.ms);
@@ -122,7 +122,7 @@ public final class TraceRecorder {
      * 耗时与 token 都贴着真实发生的那一刻记,不事后推。压缩与目标评估也经 {@link LoopEvent.ModelUsed} 来,
      * 但它们不在这条链上,不算。
      */
-    public void on(LoopEvent event) {
+    public synchronized void on(LoopEvent event) {
         if (event instanceof LoopEvent.TurnStarted started) {
             inTurn = true;
             turnRun = started.runId();
@@ -154,7 +154,7 @@ public final class TraceRecorder {
         write(type, body);
     }
 
-    private void write(String type, JsonObject body) {
+    private synchronized void write(String type, JsonObject body) {
         if (written >= perSegment) {
             segment++;
             written = 0;

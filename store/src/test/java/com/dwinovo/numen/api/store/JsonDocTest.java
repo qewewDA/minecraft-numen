@@ -125,4 +125,22 @@ class JsonDocTest {
     void aFormatMissingAStepIsRejectedUpFront(@TempDir Path dir) {
         assertThrows(IllegalStateException.class, () -> doc(dir.resolve("d.json"), JsonDoc.Format.of(3).upgrade(1, d -> d)));
     }
+
+    @Test
+    void invalidNumericVersionThrowsStoreException(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("d.json");
+        for (String raw : List.of("0", "-1", "1.5", "2.9", "2147483648", "99999999999999999999", "1e1000")) {
+            Files.writeString(file, "{\"v\":" + raw + "}", StandardCharsets.UTF_8);
+            assertThrows(StoreException.class, () -> doc(file, JsonDoc.Format.of(2).upgrade(1, d -> d)).read(),
+                    "version=" + raw);
+        }
+    }
+
+    @Test
+    void nonNumericVersionFieldStaysAsVersionOneContent(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("d.json");
+        Files.writeString(file, "{\"v\":\"hello\",\"a\":1}", StandardCharsets.UTF_8);
+
+        assertEquals(obj("{\"v\":\"hello\",\"a\":1}"), doc(file, JsonDoc.Format.of(1)).read().orElseThrow());
+    }
 }

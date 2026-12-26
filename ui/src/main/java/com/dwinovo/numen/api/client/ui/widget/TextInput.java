@@ -1,5 +1,7 @@
 package com.dwinovo.numen.api.client.ui.widget;
 
+import com.dwinovo.numen.api.client.ui.IDrawSurface;
+
 /**
  * 真正管文本编辑的那个东西——由<b>宿主</b>提供。
  *
@@ -39,20 +41,43 @@ public interface TextInput {
 
     boolean focused();
 
+    /** 焦点是边沿事件;重复声明同一状态不能重置输入法会话。 */
     void setFocused(boolean f);
 
+    default void setVisible(boolean visible) {}
+
+    default void setEnabled(boolean enabled) {}
+
+    /** 与宿主画布一致的行高,让首次绘制前的点击也有正确几何。 */
+    default int lineHeight() { return 9; }
+
     /**
-     * 把真控件摆到这个矩形上。{@link TextField} 每帧调一次。
+     * 把真控件摆到文字的矩形上,必须先于宿主渲染和点击。
      *
-     * <p>不是为了让它显示——它永远不画——而是<b>输入法候选框要靠它定位</b>:
-     * 候选窗跟着插入符走,插入符坐标来自这个矩形。摆错了字打得出来,候选框却飘在
-     * 屏幕角落。
+     * <p>候选窗跟着插入符走,插入符坐标来自这个矩形。
      */
     void moveTo(int x, int y, int w, int h);
+
+    /**
+     * 运行真控件的渲染挂钩,不输出宿主像素;可见外观由 TextField 负责。
+     * 不能交给屏幕的提前渲染通道,否则插入符坐标落后一帧。
+     */
+    default void render(IDrawSurface surface, int mouseX, int mouseY, long nowMs) {}
 
     /**
      * 只收数字。<b>必须转交给宿主</b>:绑定之后 {@code charTyped} 那条路不走了,
      * 过滤留在本控件里等于没有——端口号那种框会开始收字母。
      */
     default void setNumericOnly(boolean on) {}
+
+    /**
+     * 这个框被点了一下。<b>必须转交给宿主</b>,和 {@link #setNumericOnly} 同一条理由:
+     * 点击在 NumenUI 这边就被吃掉了(NumenUI 先跑,处理了就 return true),
+     * 真控件永远等不到 {@code EditBox.mouseClicked},而输入法正是在
+     * {@code EditBox.onClick} 里跟踪插入符的——候选窗跟着插入符走,收不到这一下,
+     * 候选窗就定在它最后一次知道的位置(通常是屏幕角落),打得出字但没法选词。
+     *
+     * <p>反过来说,自绘输入框挡住的从来不只是"字符",还有<b>点击</b>这一路事件。
+     */
+    default void clicked(double mx, double my) {}
 }

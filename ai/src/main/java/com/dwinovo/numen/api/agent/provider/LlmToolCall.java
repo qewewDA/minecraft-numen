@@ -3,8 +3,11 @@ package com.dwinovo.numen.api.agent.provider;
 import com.dwinovo.numen.api.ai.AiLog;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 
+import java.io.IOException;
+import java.io.StringReader;
 import java.util.Set;
 
 /**
@@ -69,11 +72,29 @@ public record LlmToolCall(String id, String name, String arguments, JsonObject e
         if (trimmed.isEmpty()) {
             return NO_ARGS;
         }
-        try {
-            if (JsonParser.parseString(trimmed).isJsonObject()) {
-                return raw;
+        try (JsonReader reader = new JsonReader(new StringReader(trimmed))) {
+            reader.setLenient(false);
+            if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                reader.beginObject();
+                while (true) {
+                    JsonToken token = reader.peek();
+                    switch (token) {
+                        case END_DOCUMENT -> {
+                            return raw;
+                        }
+                        case BEGIN_OBJECT -> reader.beginObject();
+                        case END_OBJECT -> reader.endObject();
+                        case BEGIN_ARRAY -> reader.beginArray();
+                        case END_ARRAY -> reader.endArray();
+                        case NAME -> reader.nextName();
+                        case STRING, NUMBER -> reader.nextString();
+                        case BOOLEAN -> reader.nextBoolean();
+                        case NULL -> reader.nextNull();
+                        default -> throw new IOException("unexpected JSON token: " + token);
+                    }
+                }
             }
-        } catch (RuntimeException notJson) {
+        } catch (IOException | RuntimeException notJson) {
             // 落到下面统一处理
         }
         AiLog.LOG.warn("[numen-llm] tool arguments are not a valid JSON object ({} chars); treated as no arguments", trimmed.length());

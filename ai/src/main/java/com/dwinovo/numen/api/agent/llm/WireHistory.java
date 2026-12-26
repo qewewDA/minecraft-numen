@@ -32,6 +32,11 @@ final class WireHistory {
 
     static List<JsonObject> of(List<ConvoState.Msg> sendable, LlmProvider provider, LlmEndpoint endpoint,
                                Pictures pictures) {
+        return of(sendable, provider, endpoint, pictures, null);
+    }
+
+    static List<JsonObject> of(List<ConvoState.Msg> sendable, LlmProvider provider, LlmEndpoint endpoint,
+                               Pictures pictures, ToolOutcome.Cache cache) {
         List<JsonObject> wire = new ArrayList<>(sendable.size());
         List<ToolResult> run = new ArrayList<>();
         for (ConvoState.Msg m : sendable) {
@@ -39,7 +44,7 @@ final class WireHistory {
                 flush(wire, run, provider);
             }
             if (m instanceof ConvoState.Msg.Tool t) {
-                run.add(toolResult(t, endpoint.model().images(), pictures));
+                run.add(toolResult(t, endpoint.model().images(), pictures, cache));
             } else if (m instanceof ConvoState.Msg.User u) {
                 wire.add(userMessage(u, provider, endpoint.model().images(), pictures));
             } else if (m instanceof ConvoState.Msg.Assistant a) {
@@ -60,9 +65,10 @@ final class WireHistory {
         }
     }
 
-    private static ToolResult toolResult(ConvoState.Msg.Tool t, boolean modelSeesImages, Pictures pictures) {
-        StringBuilder text = new StringBuilder(ToolOutcome.modelText(t.content()));
-        List<PictureRef> refs = ToolOutcome.pictures(t.content());
+    static ToolResult toolResult(ConvoState.Msg.Tool t, boolean modelSeesImages, Pictures pictures,
+                                 ToolOutcome.Cache cache) {
+        StringBuilder text = new StringBuilder(ToolOutcome.modelText(t.content(), cache));
+        List<PictureRef> refs = ToolOutcome.pictures(t.content(), cache);
         List<Picture> attached = new ArrayList<>();
         if (!refs.isEmpty() && !modelSeesImages) {
             text.append('\n').append(NO_VISION);

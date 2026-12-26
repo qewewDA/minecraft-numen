@@ -75,8 +75,8 @@ public final class Fleeing implements Task {
             return ++retreatFailures >= MAX_RETREAT_FAILURES ? cornered(companion) : TaskState.RUNNING;
         }
         long now = companion.level().getGameTime();
-        if (nav != null && now - plannedAt >= REPLAN_TICKS) {
-            stopNav();   // 到点重算:落点不变,只让这一刻的怪进边成本
+        if (nav != null && shouldReplan(now, plannedAt)) {
+            stopNav();   // 到点重算(切维度导致时钟回退也立刻重算):落点不变,只让这一刻的怪进边成本
         }
         if (nav == null) {
             plannedAt = now;
@@ -100,6 +100,11 @@ public final class Fleeing implements Task {
             retreatFailures = 0;
         }
         return TaskState.RUNNING;
+    }
+
+    /** 是否到点重算路径;切维度导致游戏时间回退({@code now < plannedAt})时也立刻重算。 */
+    public static boolean shouldReplan(long now, long plannedAt) {
+        return now < plannedAt || now - plannedAt >= REPLAN_TICKS;
     }
 
     /** 退不掉。 */

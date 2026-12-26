@@ -52,4 +52,16 @@ public interface ToolAnchor {
 
     /** 主人此刻是经聊天渠道在对她说话(不在游戏面板前)。 */
     boolean channelVisit();
+
+    /**
+     * 绑定到单次工具调用的锚点作用域:调用结束、被放弃或被切断时运行 {@code close} 收回本次调用持有的临时资源。
+     */
+    record Scoped(ToolAnchor anchor, Runnable close) {}
+
+    /**
+     * 为一次工具调用打开作用域;默认直接复用当前锚点且关闭为空操作,保持向后兼容。
+     */
+    default Scoped forCall(String callId) {
+        return new Scoped(this, () -> {});
+    }
 }

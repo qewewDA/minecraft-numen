@@ -109,6 +109,7 @@ public final class LocateStructureCompanionTask extends AbstractCompanionTask<Lo
     }
 
     private final List<Job> jobs = new ArrayList<>();
+    private ResourceKey<net.minecraft.world.level.Level> startDimension;
     private int jobIndex;
     private ChunkPos pendingCandidate;     // budget ran out mid-candidate; resume here
     private BlockPos best;
@@ -122,6 +123,7 @@ public final class LocateStructureCompanionTask extends AbstractCompanionTask<Lo
     @Override
     protected void onStart() {
         jobs.clear();
+        startDimension = null;
         jobIndex = 0;
         pendingCandidate = null;
         best = null;
@@ -131,6 +133,7 @@ public final class LocateStructureCompanionTask extends AbstractCompanionTask<Lo
             fail("not on a server level", FailureType.UNKNOWN);
             return;
         }
+        startDimension = sl.dimension();
         List<Holder<Structure>> holders = resolveStructures(sl, r.structure.trim());
         if (holders == null) {
             fail(failReason, FailureType.UNKNOWN);   // failReason set by resolveStructures
@@ -232,6 +235,10 @@ public final class LocateStructureCompanionTask extends AbstractCompanionTask<Lo
     protected TaskState onTick() {
         if (!(player.level() instanceof ServerLevel sl)) {
             fail("not on a server level", FailureType.UNKNOWN);
+            return TaskState.FAILED;
+        }
+        if (startDimension != null && sl.dimension() != startDimension) {
+            fail("dimension changed during structure search", FailureType.UNKNOWN);
             return TaskState.FAILED;
         }
         // GLOBAL budget: shared by every searching companion on the server, so

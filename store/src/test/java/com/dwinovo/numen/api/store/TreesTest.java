@@ -1,5 +1,6 @@
 package com.dwinovo.numen.api.store;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -56,5 +57,38 @@ class TreesTest {
         assertFalse(Files.exists(dir.resolve("root/skills/tlm")), "空的一路清掉");
         assertTrue(Files.exists(dir.resolve("root/skills/numen/x/SKILL.md")), "不空的不动");
         assertTrue(Files.exists(dir.resolve("root")), "停点本身不删");
+    }
+
+    @Test
+    void copyingARelativeFileTargetWithNoParentWorks(@TempDir Path dir) throws IOException {
+        Path source = dir.resolve("src.txt");
+        Files.writeString(source, "payload");
+        Path relativeTarget = Path.of("trees-rel-copy-" + System.nanoTime() + ".tmp");
+        try {
+            Trees.copy(source, relativeTarget);
+            assertEquals("payload", Files.readString(relativeTarget));
+        } finally {
+            Files.deleteIfExists(relativeTarget);
+        }
+    }
+
+    @Test
+    void copyingSkipsSymbolicLinksWithoutFollowingThem(@TempDir Path dir) throws IOException {
+        put(dir.resolve("outside/secret.txt"), "secret");
+        put(dir.resolve("from/normal.txt"), "ok");
+        Path fileLink = dir.resolve("from/link.txt");
+        Path dirLink = dir.resolve("from/linkdir");
+        try {
+            Files.createSymbolicLink(fileLink, dir.resolve("outside/secret.txt"));
+            Files.createSymbolicLink(dirLink, dir.resolve("outside"));
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("Symbolic links are not permitted in this environment: " + e.getMessage());
+        }
+
+        Trees.copy(dir.resolve("from"), dir.resolve("to"));
+
+        assertEquals("ok", Files.readString(dir.resolve("to/normal.txt")));
+        assertFalse(Files.exists(dir.resolve("to/link.txt")));
+        assertFalse(Files.exists(dir.resolve("to/linkdir")));
     }
 }

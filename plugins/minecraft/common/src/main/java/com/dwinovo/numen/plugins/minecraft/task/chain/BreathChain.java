@@ -152,6 +152,9 @@ public final class BreathChain implements Task, Reflex {
         BlockPos p = eye;
         for (int i = 1; i <= CEILING_PROBE; i++) {
             p = p.above();
+            if (!level.isLoaded(p)) {
+                return new Opening(null, i, true, i * perBlock);
+            }
             BlockState s = level.getBlockState(p);
             if (s.getFluidState().is(FluidTags.WATER)) {
                 continue;
@@ -167,8 +170,14 @@ public final class BreathChain implements Task, Reflex {
     /** 在连通的水里 BFS 找最近的、上面有空气的那一格;按游的步数算最近,不是直线上的假象。 */
     private static Opening seek(Level level, NumenPlayer companion, double perBlock) {
         BlockPos start = BlockPos.containing(companion.getEyePosition());
+        if (!level.isLoaded(start)) {
+            return new Opening(null, AIR_SEARCH_RADIUS, false, AIR_SEARCH_RADIUS * perBlock);
+        }
         if (!level.getFluidState(start).is(FluidTags.WATER)) {
             start = companion.blockPosition();
+            if (!level.isLoaded(start)) {
+                return new Opening(null, AIR_SEARCH_RADIUS, false, AIR_SEARCH_RADIUS * perBlock);
+            }
         }
         ArrayDeque<BlockPos> queue = new ArrayDeque<>();
         Map<Long, Integer> steps = new HashMap<>();
@@ -186,7 +195,7 @@ public final class BreathChain implements Task, Reflex {
                 BlockPos n = cell.relative(d);
                 if (Math.abs(n.getX() - start.getX()) > AIR_SEARCH_RADIUS
                         || Math.abs(n.getZ() - start.getZ()) > AIR_SEARCH_RADIUS) continue;
-                if (!level.getFluidState(n).is(FluidTags.WATER)) continue;
+                if (!level.isLoaded(n) || !level.getFluidState(n).is(FluidTags.WATER)) continue;
                 if (steps.putIfAbsent(n.asLong(), here + 1) == null) {
                     queue.add(n);
                 }
@@ -203,9 +212,9 @@ public final class BreathChain implements Task, Reflex {
 
     /** {@code waterCell} 还是个透气口:是水,上面有空气。 */
     private static boolean breathableAbove(Level level, BlockPos waterCell) {
-        if (!level.getFluidState(waterCell).is(FluidTags.WATER)) return false;
+        if (!level.isLoaded(waterCell) || !level.getFluidState(waterCell).is(FluidTags.WATER)) return false;
         BlockPos above = waterCell.above();
-        return breathable(level, above, level.getBlockState(above));
+        return level.isLoaded(above) && breathable(level, above, level.getBlockState(above));
     }
 
     /** 找不到透气口是要她当场决定的险情,急件;别的情形不在开头说,收场时有账。 */

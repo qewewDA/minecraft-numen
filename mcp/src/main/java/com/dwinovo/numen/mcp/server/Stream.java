@@ -15,13 +15,16 @@ import java.util.concurrent.TimeUnit;
  */
 final class Stream implements RpcPeer.Outbound {
 
+    /** 每条流待写队列上限,防止慢客户端撑爆堆内存。 */
+    static final int MAX_QUEUE_SIZE = 256;
+
     /** {@link #next} 交出它表示:这条流收场了(关了,或在等的那个请求被撤回了,见 {@link Dropped})。 */
     static final RpcMessage.Notification CLOSED = new RpcMessage.Notification("", null);
 
     /** {@link #next} 交出它表示:这个请求被撤回,不会有答复了。 */
     record Dropped(JsonPrimitive id) {}
 
-    private final BlockingQueue<Object> queue = new LinkedBlockingQueue<>();
+    private final BlockingQueue<Object> queue = new LinkedBlockingQueue<>(MAX_QUEUE_SIZE);
     private volatile boolean closed;
 
     @Override
@@ -29,12 +32,17 @@ final class Stream implements RpcPeer.Outbound {
         if (closed) {
             throw new IOException("the stream is closed");
         }
-        queue.add(message);
+        if (!queue.offer(message)) {
+            close();
+            throw new IOException("the stream queue is full; closing slow client stream");
+        }
     }
 
     @Override
     public void dropped(JsonPrimitive requestId) {
-        queue.add(new Dropped(requestId));
+        if (!queue.offer(new Dropped(requestId))) {
+            close();
+        }
     }
 
     /**
@@ -48,10 +56,13 @@ final class Stream implements RpcPeer.Outbound {
         return next == null && closed ? CLOSED : next;
     }
 
-    /** 关掉:之后的 {@link #send} 抛出,写的那条线程写完已在队里的就收场。 */
+    /** 关掉:之后的 {@link #send} 抛出,写的那条线程随即收场。 */
     void close() {
         closed = true;
-        queue.add(CLOSED);
+        if (!queue.offer(CLOSED)) {
+            queue.clear();
+            queue.offer(CLOSED);
+        }
     }
 
     boolean closed() {

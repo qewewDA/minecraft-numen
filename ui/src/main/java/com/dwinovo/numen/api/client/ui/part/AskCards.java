@@ -291,7 +291,7 @@ public final class AskCards {
         IDrawSurface s = f.surface();
         float hv = f.hover(st.id + id, on && f.over(x, y, w, BTN_H));
         s.roundRect(x, y, w, BTN_H, 3f, PanelPalette.fade(NumenStyle.mixColor(base, hover, hv), alpha), 0, 0f);
-        String clipped = TextClip.fit(s, label, w - 8);
+        String clipped = TextClip.fitWithin(s, label, w - 8);
         f.text(clipped, x + (w - s.textWidth(clipped)) / 2, NumenStyle.textTop(y, BTN_H), PanelPalette.fade(ink, alpha));
         if (on && alpha > 0.9f) f.hit(x, y, w, BTN_H, run);
     }
@@ -487,7 +487,7 @@ public final class AskCards {
             keyBox(f, bx + OPT_PAD_X, y + OPT_PAD_Y, index + 1, o.picked(), a);
             int tx = bx + OPT_PAD_X + KEY + 6;
             int ty = NumenStyle.textTop(y, oh, 1 + dlines.size(), LH);
-            f.text(TextClip.fit(s, BOLD + o.label(), textW), tx, ty, PanelPalette.fade(pal.text(), a));
+            f.text(TextClip.fitWithin(s, BOLD + o.label(), textW), tx, ty, PanelPalette.fade(pal.text(), a));
             int ly = ty + LH;
             for (String dl : dlines) {
                 f.text(dl, tx, ly, PanelPalette.fade(pal.text2(), a));
@@ -550,12 +550,12 @@ public final class AskCards {
         };
         s.drawIcon(sum.icon(), x, y + 2, 10, PanelPalette.fade(tone, a));
         int tx = x + 15;
-        String shown = TextClip.fit(s, sum.main(), w - 15);
+        String shown = TextClip.fitWithin(s, sum.main(), w - 15);
         int ty = NumenStyle.textTop(y, SUM_H);
         f.text(shown, tx, ty, PanelPalette.fade(pal.text2(), a));
         if (!sum.extra().isEmpty()) {
             int ex = tx + s.textWidth(shown) + 5;
-            if (x + w - ex > 12) f.text(TextClip.fit(s, sum.extra(), x + w - ex), ex, ty, PanelPalette.fade(pal.text3(), a));
+            if (x + w - ex > 12) f.text(TextClip.fitWithin(s, sum.extra(), x + w - ex), ex, ty, PanelPalette.fade(pal.text3(), a));
         }
     }
 

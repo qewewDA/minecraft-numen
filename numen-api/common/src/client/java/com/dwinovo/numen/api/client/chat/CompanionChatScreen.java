@@ -133,7 +133,7 @@ public class CompanionChatScreen extends Screen {
     protected void init() {
         // 输入框的真控件挂到本屏上:只注册事件、不进 renderables,画面归 NumenUI。
         // 屏幕作用域——关屏时在 removed() 卸掉。
-        McTextInput.mountVia(this::addWidget, this::setFocused);
+        McTextInput.mountVia(this::addWidget, this::setFocused, this::getFocused);
         // 胶囊按 Numen 自己的缩放摆:屏幕的宽高换成它的虚拟尺寸,指针也换过去
         space = NumenSpace.now();
         this.width = space.frame().virtualW();
@@ -295,6 +295,7 @@ public class CompanionChatScreen extends Screen {
 
     @Override
     public void removed() {
+        setFocused(null);
         McTextInput.mountVia(null, null);
         super.removed();
     }

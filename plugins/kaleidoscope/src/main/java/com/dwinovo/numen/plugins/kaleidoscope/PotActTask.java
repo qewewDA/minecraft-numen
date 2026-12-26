@@ -1,6 +1,7 @@
 package com.dwinovo.numen.plugins.kaleidoscope;
 
 import com.dwinovo.numen.script.ErrorKind;
+import com.dwinovo.numen.api.entity.Controls;
 import com.dwinovo.numen.api.entity.NumenPlayer;
 import com.dwinovo.numen.api.permission.Action;
 import com.dwinovo.numen.api.permission.GatedAct;
@@ -35,6 +36,8 @@ final class PotActTask implements Task {
     private Dish dish;
     private int[] portions;
     private boolean permitted;
+    /** 只有本任务为装盘按下了潜行键时才在收尾时释放，避免清掉无关潜行。 */
+    private boolean pressedSneak;
     /** 动手前过权限层、要问就问主人的那一块;主人点过的头回执末尾交代。 */
     private final GatedAct gate;
     /** 走到终态时说给模型听的那句话。 */
@@ -79,6 +82,9 @@ final class PotActTask implements Task {
     /** 此刻做不了这一步的那条失败:这一格不是锅、配方不成、她够不着;都没有为 null。认出配方时记下这道菜。 */
     private TaskResult blocker(NumenPlayer cook) {
         ServerLevel level = cook.serverLevel();
+        if (!level.isLoaded(r.pos)) {
+            return TaskResult.fail(ErrorKind.NOT_FOUND, "the chunk at " + Cooker.where(r.pos) + " is not loaded", null);
+        }
         Cooker cooker = Cooker.at(level, r.pos);
         if (cooker == null) {
             return TaskResult.fail(ErrorKind.NOT_FOUND, "nothing at " + Cooker.where(r.pos) + " is a pot or a "
@@ -133,6 +139,7 @@ final class PotActTask implements Task {
         }
         TaskResult why = blocker(cook);
         if (why != null) {
+            releaseSneak(cook);
             return failed(why.kind(), why.message(), why.hint());
         }
         if (!permitted) {
@@ -145,11 +152,18 @@ final class PotActTask implements Task {
         cook.look().at(Vec3.atCenterOf(r.pos));
         Cooker cooker = Cooker.at(level, r.pos);
         Cooker.Step step = r.act.on(cooker, cook, dish, portions);
+        if (cooker instanceof PotCooker pc && pc.pressedSneak()) {
+            pressedSneak = true;
+        }
         lastStep = step.note();
         return switch (step.kind()) {
             case WORKING -> TaskState.RUNNING;
-            case BLOCKED -> failed(ErrorKind.FAILED, step.note(), null);
+            case BLOCKED -> {
+                releaseSneak(cook);
+                yield failed(ErrorKind.FAILED, step.note(), null);
+            }
             case DONE -> {
+                releaseSneak(cook);
                 plated = step.plated();
                 outcome = step.note();
                 if (!plated.isEmpty()) {
@@ -158,6 +172,7 @@ final class PotActTask implements Task {
                 yield TaskState.SUCCESS;
             }
             case RUINED -> {
+                releaseSneak(cook);
                 plated = step.plated();
                 if (r.act == PotAct.PLATE) {
                     KcEvents.ruined(cook, cooker.kind(), r.pos, r.recipe, plated, step.note());
@@ -193,8 +208,17 @@ final class PotActTask implements Task {
         return TaskState.FAILED;
     }
 
+    private void releaseSneak(NumenPlayer cook) {
+        if (pressedSneak) {
+            cook.controls().set(Controls.Key.SNEAK, false);
+            pressedSneak = false;
+        }
+    }
+
     @Override
-    public void stop(NumenPlayer cook, StopReason why) {}
+    public void stop(NumenPlayer cook, StopReason why) {
+        releaseSneak(cook);
+    }
 
     @Override
     public TaskResult result(TaskState terminal) {

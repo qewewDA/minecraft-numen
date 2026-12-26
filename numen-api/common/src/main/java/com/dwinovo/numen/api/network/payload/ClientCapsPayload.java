@@ -4,6 +4,7 @@ import com.dwinovo.numen.api.Constants;
 import com.dwinovo.numen.api.owner.Replies;
 import net.minecraft.network.FriendlyByteBuf;
 import com.dwinovo.numen.api.network.NumenPayload;
+import com.dwinovo.numen.api.network.Wire;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -20,6 +21,8 @@ import java.util.Set;
 public record ClientCapsPayload(List<String> provided) implements NumenPayload {
 
     public static final ResourceLocation ID = new ResourceLocation(Constants.MOD_ID, "client_caps");
+    static final int MAX_PROVIDED = 256;
+    static final int MAX_NAMESPACE_LEN = 128;
 
     @Override
     public ResourceLocation id() {
@@ -32,7 +35,7 @@ public record ClientCapsPayload(List<String> provided) implements NumenPayload {
     }
 
     public static ClientCapsPayload read(FriendlyByteBuf buf) {
-        return new ClientCapsPayload(buf.readList(FriendlyByteBuf::readUtf));
+        return new ClientCapsPayload(Wire.readList(buf, MAX_PROVIDED, b -> b.readUtf(MAX_NAMESPACE_LEN)));
     }
 
     /** Handler invoked on the server main thread. */

@@ -360,4 +360,66 @@ class AppendLogTest {
         assertNotEquals(null, shown.id());
         assertEquals(1, errors.size());
     }
+
+    @Test
+    void migrationBackupFailureLeavesOriginalAndNoBackup(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("a.jsonl");
+        Files.writeString(file, OLD, StandardCharsets.UTF_8);
+        Path bakTmp = dir.resolve("a.jsonl.v1.bak.tmp");
+        Files.createDirectory(bakTmp);
+        Files.writeString(bakTmp.resolve("block"), "x", StandardCharsets.UTF_8);
+        AppendLog log = log(file, V2);
+
+        assertThrows(StoreException.class, log::read);
+        assertEquals(OLD, Files.readString(file, StandardCharsets.UTF_8));
+        assertFalse(Files.exists(dir.resolve("a.jsonl.v1.bak")));
+    }
+
+    @Test
+    void malformedHeaderVersionOrCreatedIsRejectedWithStoreException(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("a.jsonl");
+        for (String v : List.of("0", "-1", "1.5", "\"2\"", "true", "null", "3000000000")) {
+            Files.writeString(file, "{\"type\":\"header\",\"v\":" + v + ",\"created\":1}\n", StandardCharsets.UTF_8);
+            assertThrows(StoreException.class, () -> log(file, V2).open(), "v=" + v);
+        }
+        for (String created : List.of("\"bad\"", "1.5", "true", "null")) {
+            Files.writeString(file, "{\"type\":\"header\",\"v\":1,\"created\":" + created + "}\n", StandardCharsets.UTF_8);
+            assertThrows(StoreException.class, () -> log(file, V2).open(), "created=" + created);
+        }
+    }
+
+    @Test
+    void onErrorIsInvokedOutsideTheLogMonitor(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("a.jsonl");
+        Files.writeString(file, "{\"type\":\"header\",\"v\":0,\"created\":1}\n", StandardCharsets.UTF_8);
+        List<Boolean> heldLock = new ArrayList<>();
+        AppendLog[] holder = new AppendLog[1];
+        Io io = Io.direct(e -> {
+            errors.add(e);
+            heldLock.add(Thread.holdsLock(holder[0]));
+        });
+        AppendLog log = new AppendLog(file, V2, io);
+        holder[0] = log;
+
+        log.append("note", body("text", "x"));
+        log.rewrite(List.of());
+
+        assertEquals(List.of(false, false), heldLock);
+        assertEquals(2, errors.size());
+    }
+
+    @Test
+    void appendRejectsNullBlankAndHeaderTypes(@TempDir Path dir) {
+        AppendLog log = log(dir.resolve("a.jsonl"));
+        assertThrows(IllegalArgumentException.class, () -> log.append(null, new JsonObject()));
+        assertThrows(IllegalArgumentException.class, () -> log.append("", new JsonObject()));
+        assertThrows(IllegalArgumentException.class, () -> log.append("   ", new JsonObject()));
+        assertThrows(IllegalArgumentException.class, () -> log.append(AppendLog.HEADER, new JsonObject()));
+    }
+
+    @Test
+    void appendRejectsNullBody(@TempDir Path dir) {
+        AppendLog log = log(dir.resolve("a.jsonl"));
+        assertThrows(IllegalArgumentException.class, () -> log.append("note", null));
+    }
 }

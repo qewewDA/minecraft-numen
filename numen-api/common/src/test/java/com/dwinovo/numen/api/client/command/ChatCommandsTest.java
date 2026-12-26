@@ -1,10 +1,13 @@
 package com.dwinovo.numen.api.client.command;
 
+import com.dwinovo.numen.api.agent.goal.GoalState;
+import com.dwinovo.numen.api.client.agent.NumenRoster;
 import net.minecraft.client.resources.language.NumenTestLanguage;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -96,6 +99,39 @@ class ChatCommandsTest {
         assertNull(ChatCommands.pageFor(null, "/skills"));
         assertNull(ChatCommands.pageFor(null, "/nosuchthing"));
         assertNull(ChatCommands.pageFor(null, "memory"));
+    }
+
+    @Test
+    void jobsOpensTheTaskPanelWithoutRunningAGoalCommand() {
+        assertEquals(PageCommand.Page.JOBS, ChatCommands.pageFor(null, "/jobs"));
+        assertNull(ChatCommands.pageFor(null, "/goal pause"));
+        assertNull(ChatCommands.pageFor(null, "/goal resume"));
+        assertFalse(ChatCommands.dispatch(null, "/goal pause").contains("numen.jobs."));
+    }
+
+    @Test
+    void sharedGoalRequiresAnExplicitAssignWordAndATask() {
+        assertEquals("收集  8 个苹果", GoalCommand.assignedTask("ASSIGN   收集  8 个苹果"));
+        assertEquals("挖矿", GoalCommand.assignedTask("assign\t挖矿"));
+        assertNull(GoalCommand.assignedTask("assignment"));
+        assertNull(GoalCommand.assignedTask("assign"));
+        assertNull(GoalCommand.assignedTask("assign  "));
+        assertNull(GoalCommand.assignedTask("去 assign 站"));
+    }
+
+    @Test
+    void duplicateGoalsRequireAnotherCompanionAndAnActiveExactMatch() {
+        var current = new NumenRoster.Entry(UUID.randomUUID(), "明");
+        var other = new NumenRoster.Entry(UUID.randomUUID(), "月");
+        var roster = List.of(current, other);
+        var task = GoalState.of("收集 8 个苹果", 1);
+        assertNull(GoalCommand.duplicateOwner(current.uuid(), task.objective(), roster,
+                id -> id.equals(current.uuid()) ? task : null));
+        assertNull(GoalCommand.duplicateOwner(current.uuid(), "收集 9 个苹果", roster, id -> task));
+        assertEquals("月", GoalCommand.duplicateOwner(current.uuid(), task.objective(), roster, id -> task));
+        var paused = task.toJson();
+        paused.addProperty("paused", true);
+        assertNull(GoalCommand.duplicateOwner(current.uuid(), task.objective(), roster, id -> GoalState.fromJson(paused)));
     }
 
     @Test

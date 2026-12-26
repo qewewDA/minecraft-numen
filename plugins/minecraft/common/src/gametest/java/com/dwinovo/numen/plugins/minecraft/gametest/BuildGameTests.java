@@ -1096,4 +1096,35 @@ public class BuildGameTests {
                 .thenSucceed();
     }
 
+    /** 认领后施工一半并交还，接手时核对现场。已经放好的那一格不再扣料。 */
+    @GameTest(template = "floor16", timeoutTicks = 300, batch = "numen_build")
+    public static void project_resumes_only_missing_cells(GameTestHelper helper) {
+        var companion = spawnAt(helper, "gametest_project", new BlockPos(3, 2, 4), false);
+        var first = helper.absolutePos(new BlockPos(6, 2, 4));
+        companion.getInventory().add(new ItemStack(Items.COBBLESTONE, 2));
+        ToolRun run = lua(companion, """
+                local name = "wall-%s"
+                local cells = {{name="cobblestone", pos=%s}, {name="cobblestone", pos=%s}}
+                minecraft.plan_build(name, cells)
+                local batch = minecraft.project_batch(name)
+                minecraft.build({batch.cells[1]})
+                local ok = pcall(minecraft.check_project, name)
+                minecraft.release_project(name)
+                local pending = minecraft.project_batch(name)
+                local result = minecraft.run_project(name)
+                local again = minecraft.run_project(name)
+                minecraft.forget_project(name)
+                return tostring(ok) .. "/" .. #pending.cells .. "/" .. result.project.completed
+                    .. "/" .. tostring(again.project.finished)
+                """.formatted(companion.getUUID(), xyz(first), xyz(first.east())));
+        succeedWhen(helper, () -> {
+            helper.assertTrue(run.done(), "project program has not finished");
+            helper.assertTrue(run.ranToTheEnd() && run.receipt().contains("false/1/2/true"),
+                    "wrong checkpoint: " + run.receipt());
+            helper.assertTrue(helper.getLevel().getBlockState(first).is(Blocks.COBBLESTONE)
+                    && helper.getLevel().getBlockState(first.east()).is(Blocks.COBBLESTONE), "wall incomplete");
+            helper.assertTrue(companion.getInventory().countItem(Items.COBBLESTONE) == 0, "incorrect material use");
+            CompanionFactory.despawn(helper.getLevel().getServer(), companion);
+        });
+    }
 }

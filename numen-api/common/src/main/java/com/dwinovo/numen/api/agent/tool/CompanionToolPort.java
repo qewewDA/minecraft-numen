@@ -74,6 +74,8 @@ public final class CompanionToolPort implements ToolPort, SerialCalls.Port {
     private java.util.function.Consumer<SerialCalls.Settled> inFlightDone;
     /** 在飞的那一个若是个工具(不是程序)就是它的调用:被放弃时它登记的收尾在这里跑。 */
     private ToolCall inFlightTool;
+    /** 在飞的非脚本工具对应的锚点作用域关闭回调;与 {@link #inFlightTool} 同步维护。 */
+    private Runnable inFlightScopeClose;
 
     /**
      * @param programs 程序交给谁跑:座位把程序送到服务端,由服务端的 {@code LocalPrograms} 跑
@@ -167,10 +169,15 @@ public final class CompanionToolPort implements ToolPort, SerialCalls.Port {
         return call == null ? "" : NumenTool.summaryOf(tools.resolve(call.name()), call.arguments());
     }
 
-    /** 在飞的是个工具:它登记的收尾跑一遍(等主人作答的提问就此摘下面板)。 */
+    /** 在飞的是个工具:先关闭其锚点作用域(幂等且不抛异常),再跑它登记的收尾(等主人作答的提问就此摘下面板)。 */
     private void abandonTool() {
         ToolCall tool = inFlightTool;
+        Runnable closeScope = inFlightScopeClose;
         inFlightTool = null;
+        inFlightScopeClose = null;
+        if (closeScope != null) {
+            closeScope.run();
+        }
         if (tool != null) {
             tool.abandon();
         }
@@ -233,9 +240,11 @@ public final class CompanionToolPort implements ToolPort, SerialCalls.Port {
                 return;
             }
             // 带规范名(tool.name())而不是 LLM 写的那个:大小写宽松只在 resolve 这一步
-            ToolCall toolCall = new ToolCall(call.id(), tool.name(), call.arguments(), anchor.get(),
+            ToolAnchor.Scoped scoped = anchor.get().forCall(call.id());
+            ToolCall toolCall = new ToolCall(call.id(), tool.name(), call.arguments(), scoped.anchor(),
                     json -> landed.accept(SerialCalls.Settled.of(json)));
             inFlightTool = toolCall;
+            inFlightScopeClose = scoped.close();
             tool.invoke(toolCall);
         } catch (IllegalArgumentException invalid) {
             landed.accept(SerialCalls.Settled.of(ToolOutcome.failure("invalid arguments: " + invalid.getMessage())));
@@ -288,6 +297,7 @@ public final class CompanionToolPort implements ToolPort, SerialCalls.Port {
             if (inFlightDone != null && call == calls.inFlight()) {
                 inFlightDone = null;
                 inFlightTool = null;
+                inFlightScopeClose = null;
             }
             Constants.LOG.info("[numen-dispatch#{}] result id={} {} → {}, {} chars",
                     companion, call.id(), call.name(), ToolOutcome.failed(settled.result()) ? "failed" : "ok",

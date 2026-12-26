@@ -38,11 +38,16 @@ final class PotCooker implements Cooker {
     private final ServerLevel level;
     private final BlockPos pos;
     private final PotBlockEntity pot;
+    private boolean pressedSneak;
 
     PotCooker(ServerLevel level, BlockPos pos, PotBlockEntity pot) {
         this.level = level;
         this.pos = pos;
         this.pot = pot;
+    }
+
+    boolean pressedSneak() {
+        return pressedSneak;
     }
 
     @Override
@@ -267,17 +272,22 @@ final class PotCooker implements Cooker {
             // 才真蹲下,所以这一刻按下、蹲下了那一刻再铲
             if (!cook.isSecondaryUseActive()) {
                 cook.controls().set(Controls.Key.SNEAK, true);
+                pressedSneak = true;
                 return Step.working("crouching to take it out with the kitchen shovel");
             }
             boolean took = pot.takeOutProduct(level, cook, shovel);
-            cook.controls().set(Controls.Key.SNEAK, false);
+            if (pressedSneak) {
+                cook.controls().set(Controls.Key.SNEAK, false);
+                pressedSneak = false;
+            }
             return took ? settle(cook, plated, burnt, ordered)
                     : Step.blocked("the pot would not hand the dish over to the kitchen shovel");
         }
         int wanted = burnt ? 1 : inPot.getCount();
-        ItemStack vessel = Pantry.find(cook, carrier);
-        if (vessel.isEmpty() || vessel.getCount() < wanted) {
-            return Step.blocked("need " + wanted + "x " + Dish.names(carrier) + " in the inventory to plate it"
+        ItemStack vessel = Pantry.find(cook, s -> carrier.test(s) && s.getCount() >= wanted);
+        if (vessel.isEmpty()) {
+            return Step.blocked("need " + wanted + "x " + Dish.names(carrier)
+                    + (wanted > 1 ? " in a single stack" : "") + " in the inventory to plate it"
                     + (burnt ? " (it burnt — that is what the burnt dish takes)" : ""));
         }
         return pot.takeOutProduct(level, cook, vessel)

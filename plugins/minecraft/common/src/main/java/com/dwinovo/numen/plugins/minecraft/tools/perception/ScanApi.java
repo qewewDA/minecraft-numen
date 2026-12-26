@@ -341,6 +341,10 @@ public final class ScanApi {
     public static BlockInfo block(ServerCall call, Cell args) {
         NumenPlayer self = call.her();
         BlockPos pos = args.cell();
+        if (!self.level().isLoaded(pos)) {
+            throw new ApiError(ErrorKind.NOT_FOUND, "the block at " + pos.getX() + "," + pos.getY() + "," + pos.getZ()
+                    + " is not loaded, so it cannot be read", Call.of("minecraft.walk", pos));
+        }
         double distance = Math.sqrt(self.distanceToSqr(Vec3.atCenterOf(pos)));
         return new BlockInfo(BlockAt.of(pos, self.level().getBlockState(pos)), Math.round(distance * 10.0) / 10.0,
                 Descriptions.of(Questions.BLOCK, self, pos));
@@ -387,6 +391,10 @@ public final class ScanApi {
             seen = com.dwinovo.numen.api.entity.Sight.trace(level, eye, to, null);
         } else {
             BlockPos cell = target.cell();
+            if (!level.isLoaded(cell)) {
+                throw new ApiError(ErrorKind.NOT_FOUND, "the block at " + cell.getX() + "," + cell.getY() + ","
+                        + cell.getZ() + " is not loaded, so it cannot be checked", Call.of("minecraft.walk", cell));
+            }
             boolean solid = com.dwinovo.numen.api.entity.Sight.clickable(level, cell);
             to = Vec3.atCenterOf(cell);
             seen = null;
@@ -407,6 +415,7 @@ public final class ScanApi {
         BlockPos blocker = visible || seen == null ? null : !seen.hard().isEmpty() ? seen.hard().get(0)
                 : seen.soft().isEmpty() ? null : seen.soft().get(0);
         return new Sight(visible, Math.round(eye.distanceTo(to) * 10.0) / 10.0,
-                blocker == null ? Optional.empty() : Optional.of(BlockAt.of(blocker, level.getBlockState(blocker))));
+                blocker == null || !level.isLoaded(blocker) ? Optional.empty()
+                        : Optional.of(BlockAt.of(blocker, level.getBlockState(blocker))));
     }
 }

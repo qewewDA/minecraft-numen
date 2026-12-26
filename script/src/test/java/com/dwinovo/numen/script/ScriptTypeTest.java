@@ -64,4 +64,30 @@ class ScriptTypeTest {
                 new ScriptType.Named("Cells"), new ScriptType.Named("Pos"), ScriptType.NOTHING)));
         assertTrue(kinds(ScriptType.union(ScriptType.STRING, new ScriptType.Simple("any"))).isEmpty());
     }
+
+    @Test
+    void sampleHandlesEmptyUnionAndEmptyChoice() {
+        assertEquals(null, ScriptType.sample(new ScriptType.Union(List.of()), CLASSES::get));
+        assertEquals("", ScriptType.sample(ScriptType.choice(List.of()), CLASSES::get));
+    }
+
+    @Test
+    void sampleHandlesCyclicParentInheritanceAndSelfReference() {
+        ScriptType.Class a = new ScriptType.Class("A", null, "B",
+                List.of(ScriptType.field("a", ScriptType.INTEGER, null)));
+        ScriptType.Class b = new ScriptType.Class("B", null, "A",
+                List.of(ScriptType.field("b", ScriptType.STRING, null)));
+        ScriptType.Class self = new ScriptType.Class("Self", null, "Self",
+                List.of(ScriptType.field("s", ScriptType.BOOLEAN, null)));
+        ScriptType.Class node = new ScriptType.Class("Node", null, null,
+                List.of(ScriptType.field("next", new ScriptType.Named("Node"), null)));
+        ScriptType.Class listNode = ScriptType.Class.listOf("ListNode", null, new ScriptType.Named("ListNode"));
+        Map<String, ScriptType.Class> cyclic = Map.of(
+                "A", a, "B", b, "Self", self, "Node", node, "ListNode", listNode);
+
+        assertEquals(Map.of("b", "", "a", 0L), ScriptType.sample(new ScriptType.Named("A"), cyclic::get));
+        assertEquals(Map.of("s", false), ScriptType.sample(new ScriptType.Named("Self"), cyclic::get));
+        assertEquals(Map.of("next", Map.of()), ScriptType.sample(new ScriptType.Named("Node"), cyclic::get));
+        assertEquals(List.of(List.of()), ScriptType.sample(new ScriptType.Named("ListNode"), cyclic::get));
+    }
 }

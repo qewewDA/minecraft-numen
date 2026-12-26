@@ -42,11 +42,14 @@ final class ChatCacheControl {
     /** 最后一个工具放断点。 */
     static JsonArray markLastTool(JsonArray tools) {
         JsonArray out = tools.deepCopy();
-        out.get(out.size() - 1).getAsJsonObject().add("cache_control", CacheBreakpoints.ephemeral());
+        if (!out.isEmpty() && out.get(out.size() - 1).isJsonObject()) {
+            out.get(out.size() - 1).getAsJsonObject().add("cache_control", CacheBreakpoints.ephemeral());
+        }
         return out;
     }
 
     private static String role(JsonElement message) {
+        if (message == null || !message.isJsonObject()) return "";
         JsonObject m = message.getAsJsonObject();
         return m.has("role") && m.get("role").isJsonPrimitive() ? m.get("role").getAsString() : "";
     }
@@ -69,8 +72,11 @@ final class ChatCacheControl {
         if (content != null && content.isJsonArray()) {
             JsonArray parts = content.getAsJsonArray();
             for (int i = parts.size() - 1; i >= 0; i--) {
-                JsonObject part = parts.get(i).getAsJsonObject();
-                if (part.has("type") && "text".equals(part.get("type").getAsString())) {
+                JsonElement partEl = parts.get(i);
+                if (!partEl.isJsonObject()) continue;
+                JsonObject part = partEl.getAsJsonObject();
+                if (part.has("type") && part.get("type").isJsonPrimitive()
+                        && "text".equals(part.get("type").getAsString())) {
                     part.add("cache_control", CacheBreakpoints.ephemeral());
                     return true;
                 }

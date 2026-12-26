@@ -4,6 +4,9 @@ import com.dwinovo.numen.api.agent.llm.ProviderLibrary;
 import com.dwinovo.numen.api.client.agent.ClientCompanions;
 import com.dwinovo.numen.api.client.agent.ClientLibraries;
 import com.dwinovo.numen.api.client.agent.ThinkingWords;
+import com.dwinovo.numen.api.client.screen.PopupMenu;
+import com.dwinovo.numen.api.client.ui.mc.Sprites;
+import com.dwinovo.numen.api.mind.ProfileRouteCheck;
 import com.dwinovo.numen.api.client.ui.IDrawSurface;
 import com.dwinovo.numen.api.client.ui.NumenTheme;
 import com.dwinovo.numen.api.client.ui.widget.UiRoot;
@@ -48,7 +51,14 @@ final class ProviderSection extends LibrarySection<ClientLibraries.Provider> {
                 e -> ClientCompanions.library().delete(LibraryDesk.PROVIDER, e.id()),
                 this::edit)
                 .withList(ModLanguageData.Keys.PROVIDER_ADD, ModLanguageData.Keys.PROVIDER_EMPTY, () -> open(null, new ProfileFormPanel.Draft()))
-                .withMenu(e -> updateMenu(LibraryDesk.PROVIDER, e.base()))
+                .withMenu(e -> {
+                    var items = updateMenu(LibraryDesk.PROVIDER, e.base());
+                    if (ProfileRouteCheck.available(e.id())) {
+                        items.add(new PopupMenu.Item(Sprites.SEARCH, I18n.get(ModLanguageData.Keys.ROUTE_REVIEW), false,
+                                () -> host.push(new ProfileReviewPage(host, e.id(), nv(e.name())))));
+                    }
+                    return items;
+                })
                 .withRowToggle(e -> e.base().enabled(), e -> flip(LibraryDesk.PROVIDER, e.base()))
                 // 换绑走她的绑定(下一次请求即生效);不许解绑——同伴必须有端点
                 .withBind(e -> bind(Slot.PROVIDER, e.id()), null)
@@ -56,6 +66,10 @@ final class ProviderSection extends LibrarySection<ClientLibraries.Provider> {
     }
 
     private void edit(ClientLibraries.Provider e) {
+        if (e.full() == null) {
+            host.push(new ProfileReviewPage(host, e.id(), nv(e.name())));
+            return;
+        }
         ProfileFormPanel.Draft draft = ProfileFormPanel.Draft.of(e.name(), e.full().profile());
         draft.apiKey = ClientLibraries.mineKey(draft.provider);
         open(e.id(), draft);

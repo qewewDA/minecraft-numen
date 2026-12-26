@@ -36,8 +36,12 @@ class SchemasTest {
 
     private static Map<String, Integer> versions(TestDb db) throws Exception {
         Map<String, Integer> out = new TreeMap<>();
-        db.read(r -> r.query("SELECT component, version FROM numen_schema",
-                row -> out.put(row.getString("component"), row.getInt("version"))));
+        List<Map.Entry<String, Integer>> rows = db.read(r -> r.query(
+                "SELECT component, version FROM numen_schema",
+                row -> Map.entry(row.getString("component"), row.getInt("version"))));
+        for (Map.Entry<String, Integer> entry : rows) {
+            out.put(entry.getKey(), entry.getValue());
+        }
         return out;
     }
 }

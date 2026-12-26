@@ -25,6 +25,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -40,6 +42,7 @@ import java.util.function.Consumer;
  */
 public final class SeatClient {
 
+    private static final int PICTURE_ACK_SECONDS = 60;
     private final Executor main;
     private final RpcPeer peer;
     private final java.util.concurrent.atomic.AtomicInteger quick = new java.util.concurrent.atomic.AtomicInteger();
@@ -303,7 +306,8 @@ public final class SeatClient {
         com.google.gson.JsonArray array = new com.google.gson.JsonArray();
         entries.forEach(entry -> array.add(entry.toJson()));
         extra.add("entries", array);
-        return call(SeatMethods.QUEUE_PUSH, companion, extra).thenApply(o -> {
+        boolean withPictures = entries.stream().anyMatch(entry -> !entry.pictures().isEmpty());
+        return call(SeatMethods.QUEUE_PUSH, companion, extra, withPictures).thenApply(o -> {
             List<Long> stored = new java.util.ArrayList<>();
             o.getAsJsonArray("seqs").forEach(seq -> stored.add(seq.getAsLong()));
             return stored;
@@ -369,7 +373,7 @@ public final class SeatClient {
         extra.addProperty("id", id);
         extra.addProperty("media", picture.mediaType());
         extra.addProperty("data", java.util.Base64.getEncoder().encodeToString(picture.data()));
-        return call(SeatMethods.PICTURE_PUT, companion, extra).thenApply(o -> null);
+        return call(SeatMethods.PICTURE_PUT, companion, extra, true).thenApply(o -> null);
     }
 
     /** 按编号取一张她的图(她的主人能取);服务端说没有这张图完成成 {@code null}。 */
@@ -497,12 +501,24 @@ public final class SeatClient {
     public record Sitting(long generation, SeatState state) {}
 
     private CompletableFuture<JsonObject> call(String method, UUID companion, JsonObject params) {
+        return call(method, companion, params, false);
+    }
+
+    private CompletableFuture<JsonObject> call(String method, UUID companion, JsonObject params, boolean pictureAck) {
         if (companion != null) {
             params.addProperty("companion", companion.toString());
         }
-        CompletableFuture<JsonObject> answer = peer.request(method, params, out).result().thenApply(JsonElement::getAsJsonObject);
+        RpcPeer.Outgoing request = peer.request(method, params, out);
+        CompletableFuture<JsonObject> answer = request.result().thenApply(JsonElement::getAsJsonObject);
         quick.incrementAndGet();
-        answer.whenComplete((done, failed) -> quick.decrementAndGet());
+        // 上传或入队的答复丢失时让输入框结束等待,同时释放 RPC 挂起项。不自动重发可能已经入队的消息。
+        if (pictureAck) answer.orTimeout(PICTURE_ACK_SECONDS, TimeUnit.SECONDS);
+        answer.whenComplete((done, failed) -> {
+            quick.decrementAndGet();
+            if (pictureAck && failed instanceof TimeoutException) {
+                peer.fail(request.id(), new java.io.IOException(method + " timed out"));
+            }
+        });
         return answer;
     }
 

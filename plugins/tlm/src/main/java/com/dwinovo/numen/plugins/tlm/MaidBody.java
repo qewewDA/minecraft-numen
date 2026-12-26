@@ -10,7 +10,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -65,6 +67,18 @@ public final class MaidBody {
 
     /** 走路动画得按 tick 推,不能按帧推——理由见 {@link MaidPuppet#advanceWalk()}。 */
     public static void tick() {
+        if (PUPPETS.isEmpty()) return;
+        var level = Minecraft.getInstance().level;
+        if (level == null) {
+            PUPPETS.clear();
+            return;
+        }
+        Set<UUID> present = new HashSet<>();
+        for (AbstractClientPlayer p : level.players()) {
+            present.add(p.getUUID());
+        }
+        PUPPETS.entrySet().removeIf(entry ->
+                entry.getValue().level() != level || !present.contains(entry.getKey()));
         for (MaidPuppet p : PUPPETS.values()) p.advanceWalk();
     }
 
@@ -86,10 +100,18 @@ public final class MaidBody {
         if (renderer == null) return;
 
         AbstractClientPlayer player = (AbstractClientPlayer) event.getEntity();
+        UUID id = player.getUUID();
         String modelId = Outfit.worn(player);
-        if (modelId == null) return;
+        if (modelId == null) {
+            PUPPETS.remove(id);
+            return;
+        }
 
-        MaidPuppet puppet = PUPPETS.computeIfAbsent(player.getUUID(), id -> new MaidPuppet(player.level()));
+        MaidPuppet puppet = PUPPETS.get(id);
+        if (puppet == null || puppet.level() != player.level()) {
+            puppet = new MaidPuppet(player.level());
+            PUPPETS.put(id, puppet);
+        }
         puppet.mirror(player, modelId);
 
         event.setCanceled(true);

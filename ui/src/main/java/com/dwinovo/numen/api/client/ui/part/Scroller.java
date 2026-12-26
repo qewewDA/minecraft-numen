@@ -35,9 +35,11 @@ public final class Scroller {
     public void end(Frame f, int bottom) {
         int contentH = bottom + (int) offset - viewY;
         max = Math.max(0, contentH - viewH);
-        if (max > 0) {
-            int thumbH = Math.max(10, viewH * viewH / contentH);
-            int thumbY = viewY + (int) ((viewH - thumbH) * (offset / max));
+        offset = Math.max(0, Math.min(offset, max));
+        if (max > 0 && contentH > 0 && viewH > 0) {
+            int thumbH = Math.min(viewH, Math.max(10, viewH * viewH / contentH));
+            double ratio = Math.max(0.0, Math.min(1.0, offset / max));
+            int thumbY = viewY + (int) ((viewH - thumbH) * ratio);
             f.surface().roundRect(viewX + viewW - NumenStyle.SCROLLBAR_W - 1, thumbY, NumenStyle.SCROLLBAR_W, thumbH,
                     NumenStyle.SCROLLBAR_W / 2f, f.pal().s3(), 0, 0f);
         }

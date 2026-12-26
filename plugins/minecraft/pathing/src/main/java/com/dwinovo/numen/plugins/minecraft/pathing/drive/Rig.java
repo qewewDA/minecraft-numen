@@ -81,7 +81,7 @@ final class Rig implements Craft {
     Mouse.Strike dig(BlockPos pos) {
         long t0 = System.nanoTime();
         try {
-            return mouse.dig(pos);
+            return mouse.dig(pos, com.dwinovo.numen.api.permission.Action.DigPurpose.CLEAR_PATH);
         } finally {
             tally.acted(System.nanoTime() - t0);
         }

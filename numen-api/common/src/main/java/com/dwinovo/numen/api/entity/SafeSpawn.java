@@ -68,6 +68,7 @@ final class SafeSpawn {
     }
 
     private static boolean isSafe(ServerLevel level, BlockPos pos) {
+        if (!level.hasChunkAt(pos)) return false;
         if (!level.getWorldBorder().isWithinBounds(pos)) return false;
         BlockPos belowPos = pos.below();
         BlockState footing = level.getBlockState(belowPos);

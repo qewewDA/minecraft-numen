@@ -1,5 +1,10 @@
 package com.dwinovo.numen.api.agent.http;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -20,8 +25,14 @@ public final class QuotaExhausted {
             p("insufficient_quota"),                                         // OpenAI 的额度/账单错误码
             p("out of budget"),
             p("quota exceeded"),
-            p("billing"),
-            p("\"code\"\\s*:\\s*\"?1308(?![0-9])"));                         // 智谱 / Z.ai:套餐额度用完
+            p("billing_not_active"),                                         // OpenAI: 账户账单未激活
+            p("billing[_ ]hard[_ ]limit"),                                   // OpenAI: 触及账单硬上限
+            p("billing[_ ]limit"),                                           // 通用账单上限
+            p("credit balance is too low"),
+            p("insufficient[_ ]credits?"));
+
+    private static final Pattern ZHIPU_QUOTA_CODE = p("\"code\"\\s*:\\s*\"?1308(?![0-9])"); // 智谱 / Z.ai:套餐额度用完
+    private static final List<String> JSON_ERROR_FIELDS = List.of("code", "type", "name", "message", "detail");
 
     private static Pattern p(String regex) {
         return Pattern.compile(regex, Pattern.CASE_INSENSITIVE);
@@ -40,8 +51,54 @@ public final class QuotaExhausted {
         if (providerWords == null || providerWords.isBlank()) {
             return false;
         }
+        // JSON 错误体只看结构化的错误字段,避免 doc URL 或帮助文案里提到 billing 误判为欠费。
+        try {
+            JsonElement parsed = JsonParser.parseString(providerWords);
+            if (parsed.isJsonObject()) {
+                return matchesJsonObject(parsed.getAsJsonObject());
+            }
+        } catch (RuntimeException ignored) {
+            // 非 JSON 错误体按纯文本匹配。
+        }
+        return ZHIPU_QUOTA_CODE.matcher(providerWords).find() || matchesAny(providerWords);
+    }
+
+    private static boolean matchesJsonObject(JsonObject root) {
+        List<String> fields = new ArrayList<>();
+        collectFields(root, fields);
+        JsonElement error = root.get("error");
+        if (error != null) {
+            if (error.isJsonObject()) {
+                collectFields(error.getAsJsonObject(), fields);
+            } else if (error.isJsonPrimitive()) {
+                fields.add(error.getAsString());
+            }
+        }
+        for (String value : fields) {
+            if (matchesAny(value)) {
+                return true;
+            }
+        }
+        return isQuotaCode(root.get("code"))
+                || (error != null && error.isJsonObject() && isQuotaCode(error.getAsJsonObject().get("code")));
+    }
+
+    private static void collectFields(JsonObject obj, List<String> into) {
+        for (String key : JSON_ERROR_FIELDS) {
+            JsonElement el = obj.get(key);
+            if (el != null && el.isJsonPrimitive()) {
+                into.add(el.getAsString());
+            }
+        }
+    }
+
+    private static boolean isQuotaCode(JsonElement code) {
+        return code != null && code.isJsonPrimitive() && "1308".equals(code.getAsString());
+    }
+
+    private static boolean matchesAny(String text) {
         for (Pattern exhausted : EXHAUSTED) {
-            if (exhausted.matcher(providerWords).find()) {
+            if (exhausted.matcher(text).find()) {
                 return true;
             }
         }

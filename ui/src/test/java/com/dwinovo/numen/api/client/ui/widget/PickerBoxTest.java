@@ -171,4 +171,30 @@ class PickerBoxTest {
         assertTrue(root.mouseScrolled(10, 10, -1));
         assertTrue(root.keyPressed(KeyCodes.TAB, 0));
     }
+
+    @Test
+    void reopenWithDifferentRootOrFactoryRebuildsSearchField() {
+        List<String> created = new ArrayList<>();
+        UiRoot rootA = new UiRoot();
+        rootA.setInputFactory((text, onChange) -> {
+            created.add("A");
+            return null;
+        });
+        UiRoot rootB = new UiRoot();
+        rootB.setInputFactory((text, onChange) -> {
+            created.add("B");
+            return null;
+        });
+        PickerBox.Labels labels = new PickerBox.Labels("选择", "", "搜索", List.of(), q -> q);
+        box.open(rootA, 0, 0, DIM_W, DIM_H, labels, null, bySearch(), null, picked::set);
+        box.open(rootB, 0, 0, DIM_W, DIM_H, labels, null, bySearch(), null, picked::set);
+        assertEquals(List.of("A", "B"), created);
+        // 换工厂也应重建
+        rootB.setInputFactory((text, onChange) -> {
+            created.add("B2");
+            return null;
+        });
+        box.open(rootB, 0, 0, DIM_W, DIM_H, labels, null, bySearch(), null, picked::set);
+        assertEquals(List.of("A", "B", "B2"), created);
+    }
 }

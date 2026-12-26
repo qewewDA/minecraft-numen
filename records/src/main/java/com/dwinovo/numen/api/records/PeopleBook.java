@@ -7,10 +7,12 @@ import com.dwinovo.numen.api.db.Tx;
 import com.dwinovo.numen.api.db.Upsert;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 这个世界见过的人:一个人一行,他的编号、最后一次登录时的名字、名字的小写(按名字找人用,有索引)、见到他的时刻。
@@ -33,6 +35,8 @@ public final class PeopleBook {
     public record Person(String person, String name) {
     }
 
+    private static final int QUERY_BATCH = 500;
+
     private PeopleBook() {
     }
 
@@ -50,13 +54,18 @@ public final class PeopleBook {
     /** 这些人的名字;没见过的不在表里。 */
     public static Map<String, String> names(Reads reads, Collection<String> people) {
         Map<String, String> names = new HashMap<>();
-        if (people.isEmpty()) {
+        if (people == null || people.isEmpty()) {
             return names;
         }
-        String marks = String.join(", ", people.stream().map(person -> "?").toList());
-        reads.query("SELECT person, name FROM people_seen WHERE person IN (" + marks + ")",
-                r -> Map.entry(r.getString("person"), r.getString("name")), people.toArray())
-                .forEach(entry -> names.put(entry.getKey(), entry.getValue()));
+        List<String> ids = people.stream().filter(Objects::nonNull).distinct().toList();
+        // 分批查询以避开 SQLite 的单条语句占位符数量上限
+        for (int from = 0; from < ids.size(); from += QUERY_BATCH) {
+            List<String> batch = ids.subList(from, Math.min(from + QUERY_BATCH, ids.size()));
+            String marks = String.join(", ", Collections.nCopies(batch.size(), "?"));
+            reads.query("SELECT person, name FROM people_seen WHERE person IN (" + marks + ")",
+                    r -> Map.entry(r.getString("person"), r.getString("name")), batch.toArray())
+                    .forEach(entry -> names.put(entry.getKey(), entry.getValue()));
+        }
         return names;
     }
 

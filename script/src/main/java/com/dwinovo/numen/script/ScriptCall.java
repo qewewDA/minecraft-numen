@@ -100,8 +100,10 @@ public final class ScriptCall {
     private final Stderr stderr = new Stderr();
     private final StringBuilder printed = new StringBuilder();
     /** 超过 {@link ScriptLimits#PRINTED_CHARS} 之后没能写进 stdout 的字数。 */
-    private int printedCut;
+    private long printedCut;
     private int calls;
+    /** 没发出去就拒掉的调用次数:不计入回执的 calls,但同样受 {@link ScriptLimits#COMMANDS} 约束。 */
+    private int refused;
     /** 交出去、还没有结局的那一次。 */
     private Pending pending;
     /** 有了结局、还没被取走的调用,按先后。 */
@@ -190,7 +192,7 @@ public final class ScriptCall {
                 return new Next.Done(finalEnd(done));
             }
             ScriptRun.Call call = (ScriptRun.Call) step;
-            if (calls >= ScriptLimits.COMMANDS) {
+            if (calls + refused >= ScriptLimits.COMMANDS) {
                 pending = new Pending(call);
                 return new Next.Done(stop("it reached the limit of " + ScriptLimits.COMMANDS + " calls per run"));
             }
@@ -203,6 +205,7 @@ public final class ScriptCall {
             try {
                 invocation = host.invocation(call);
             } catch (ApiError wrong) {
+                refused++;
                 called.add(called(call, wrong.kind().wire()));
                 failed(call, wrong.kind().wire(), wrong.getMessage());
                 step = run.refuse(wrong);
@@ -222,8 +225,10 @@ public final class ScriptCall {
             printed.append(text);
             return;
         }
-        printed.append(text, 0, room);   // 放得下的头部留下
-        printedCut += text.length() - room;
+        if (room > 0) {
+            printed.append(text, 0, room);   // 放得下的头部留下
+        }
+        printedCut += text.length() - Math.max(room, 0);
     }
 
     // ---- 记录与回执 ----

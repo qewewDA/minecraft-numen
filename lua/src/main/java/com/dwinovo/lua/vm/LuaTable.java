@@ -886,21 +886,22 @@ public class LuaTable extends LuaValue implements Metatable {
 		return unpack(i, this.rawlen());
 	}
 
+	/** Maximum number of values expanded by a single unpack/byte call. */
+	public static final int MAX_EXPAND_VALUES = 65_536;
+
 	/** Unpack the elements from i to j inclusive */
 	public Varargs unpack(int i, int j) {
 		if (j < i) return NONE;
-		int count = j - i;
-		if (count < 0) throw new LuaError("too many results to unpack: greater " + Integer.MAX_VALUE); // integer overflow
-		int max = 0x00ffffff;
-		if (count >= max) throw new LuaError("too many results to unpack: " + count + " (max is " + max + ')');
-		int n = j + 1 - i;
+		long count = (long) j - (long) i + 1L;
+		if (count > MAX_EXPAND_VALUES) {
+			throw new LuaError("too many results to unpack: " + count + " (max is " + MAX_EXPAND_VALUES + ")");
+		}
+		int n = (int) count;
 		switch (n) {
 		case 0: return NONE;
 		case 1: return get(i);
 		case 2: return varargsOf(get(i), get(i+1));
 		default:
-			if (n < 0)
-				return NONE;
 			try {
 				LuaValue[] v = new LuaValue[n];
 				while (--n >= 0)

@@ -164,4 +164,42 @@ class ExternalWaitTest {
         assertEquals("<query>a</query>", parked.batch().get());
         assertEquals(1, q.size(), "控制条目留着等内脑");
     }
+
+    @Test
+    void cancellingAParkedOnAnotherThreadPostsListenerRemovalToQueueThread() {
+        EventQueue q = fresh();
+        java.util.List<Runnable> queueTasks = new java.util.ArrayList<>();
+        java.util.concurrent.atomic.AtomicInteger takeCalls = new java.util.concurrent.atomic.AtomicInteger();
+        ExternalWait.Parked parked = ExternalWait.parkOn(queueTasks::add, () -> ExternalWait.park(q, () -> {
+            takeCalls.incrementAndGet();
+            return q.takeRenderedText().text();
+        }));
+        queueTasks.remove(0).run();
+        assertTrue(queueTasks.isEmpty());
+
+        assertNull(parked.cancel().get());
+        assertEquals(1, queueTasks.size(), "cancel should post listener removal onto queueThread");
+        assertNull(parked.cancel().get());
+        assertEquals(1, queueTasks.size(), "cancelling again should not post duplicate removal");
+
+        queueTasks.remove(0).run();
+        Queues.push(q, EventTypes.QUERY, "<query>a</query>", T0, false);
+
+        assertFalse(parked.batch().isDone());
+        assertEquals(0, takeCalls.get());
+        assertEquals("<query>a</query>", q.takeRenderedText().text());
+    }
+
+    @Test
+    void cancellingAfterWakeDoesNotPostRedundantRemoval() throws Exception {
+        EventQueue q = fresh();
+        java.util.List<Runnable> queueTasks = new java.util.ArrayList<>();
+        ExternalWait.Parked parked = ExternalWait.parkOn(queueTasks::add, () -> park(q));
+        queueTasks.remove(0).run();
+
+        Queues.push(q, EventTypes.QUERY, "<query>a</query>", T0, false);
+        assertEquals("<query>a</query>", parked.batch().get());
+        assertEquals("<query>a</query>", parked.cancel().get());
+        assertTrue(queueTasks.isEmpty());
+    }
 }

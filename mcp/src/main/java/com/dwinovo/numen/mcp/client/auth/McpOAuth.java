@@ -103,6 +103,7 @@ public final class McpOAuth {
             return false;
         }
         try {
+            Discovery.validateEndpointUrl(s.tokenEndpoint(), "token_endpoint");
             TokenResponse tokens = TokenResponse.request(s.tokenEndpoint(),
                     Map.of("grant_type", "refresh_token", "refresh_token", s.refreshToken()), s.clientId(), s.resource());
             save(spec, tokens, s.tokenEndpoint(), s.issuer(), s.clientId(), s.resource(), s.scope(), s.refreshToken());
@@ -190,7 +191,9 @@ public final class McpOAuth {
             CompletableFuture<Map<String, String>> arrival = new CompletableFuture<>();
             WAITING.put(state, arrival);
             LOG.info("[numen-mcp-oauth] '{}' waits for authorization", spec.name());
-            urlSink.accept(FormCodec.appendQuery(as.authorizationEndpoint(), query));
+            String authUrl = FormCodec.appendQuery(as.authorizationEndpoint(), query);
+            Discovery.validateEndpointUrl(authUrl, "authorization");
+            urlSink.accept(authUrl);
 
             Map<String, String> answer;
             try {

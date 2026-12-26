@@ -8,10 +8,18 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BedPart;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Function;
 
 /**
  * 一具服务端假玩家直接往一格里写一个方块状态的手,和 {@link Mouse} 并列(同伴的是 {@link NumenPlayer#writer})。鼠标要够得着、按一下
@@ -55,6 +63,38 @@ public final class BlockWriter {
         this.body = body;
     }
 
+    /** Secondary cell written by a bed, door or tall plant, if any. */
+    public static BlockPos otherHalfOf(BlockPos pos, BlockState state) {
+        if (state == null) {
+            return null;
+        }
+        if (state.hasProperty(BlockStateProperties.BED_PART)
+                && state.getValue(BlockStateProperties.BED_PART) == BedPart.FOOT
+                && state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            return pos.relative(state.getValue(BlockStateProperties.HORIZONTAL_FACING));
+        }
+        if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                && state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER) {
+            return pos.above();
+        }
+        return null;
+    }
+
+    /** All affected cells are checked before the first write, including empty cells across a boundary. */
+    public static List<Action> placementActions(BlockPos pos, BlockState desired, Item item,
+                                                Function<BlockPos, BlockState> read) {
+        var actions = new ArrayList<Action>(4);
+        addCell(actions, pos, read.apply(pos), item);
+        BlockPos other = otherHalfOf(pos, desired);
+        if (other != null) addCell(actions, other, read.apply(other), item);
+        return actions;
+    }
+
+    private static void addCell(List<Action> actions, BlockPos pos, BlockState state, Item item) {
+        if (!state.isAir()) actions.add(Action.breakBlock(pos, state));
+        actions.add(Action.place(pos, state, item));
+    }
+
     /**
      * 把 {@code desired} 写进 {@code pos} 这一格。
      *
@@ -62,18 +102,15 @@ public final class BlockWriter {
      */
     public Write write(BlockPos pos, BlockState desired, ItemStack placing) {
         ServerLevel level = body.serverLevel();
-        BlockState standing = level.getBlockState(pos);
+        BlockPos other = otherHalfOf(pos, desired);
+        if (!level.hasChunkAt(pos) || (other != null && !level.hasChunkAt(other))) {
+            return Write.UNCHANGED;
+        }
         if (body instanceof NumenPlayer companion) {
             Gate gate = Permission.gateFor(companion);
-            if (!standing.isAir()) {
-                Mouse.Refusal asked = Mouse.Refusal.of(gate, level, Action.breakBlock(pos, standing));
-                if (asked != null) {
-                    return new Write.Refused(asked);
-                }
-            }
-            Mouse.Refusal asked = Mouse.Refusal.of(gate, level, Action.place(pos, standing, placing.getItem()));
-            if (asked != null) {
-                return new Write.Refused(asked);
+            for (Action action : placementActions(pos, desired, placing.getItem(), level::getBlockState)) {
+                Mouse.Refusal asked = Mouse.Refusal.of(gate, level, action);
+                if (asked != null) return new Write.Refused(asked);
             }
         }
         if (!level.setBlock(pos, desired, Block.UPDATE_ALL)) {
@@ -88,6 +125,9 @@ public final class BlockWriter {
     /** 把这一格写成空气:立着的东西先问"能不能挖"。这一格本来就是空气,什么也不做、算写了。 */
     public Write clear(BlockPos pos) {
         ServerLevel level = body.serverLevel();
+        if (!level.hasChunkAt(pos)) {
+            return Write.UNCHANGED;
+        }
         BlockState standing = level.getBlockState(pos);
         if (standing.isAir()) {
             return Write.WRITTEN;

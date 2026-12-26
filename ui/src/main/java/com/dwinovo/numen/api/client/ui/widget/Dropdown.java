@@ -134,7 +134,7 @@ public final class Dropdown extends Widget implements UiRoot.Overlay {
     @Override
     public void render(IDrawSurface s, NumenTheme.Colors c, int mouseX, int mouseY, long nowMs) {
         boolean hovered = enabled && contains(mouseX, mouseY);
-        long dt = lastFrameMs < 0 ? 1000 : nowMs - lastFrameMs;
+        long dt = lastFrameMs < 0 ? 1000 : Math.max(0L, nowMs - lastFrameMs);
         lastFrameMs = nowMs;
         hoverT = NumenStyle.hoverStep(hoverT, hovered || open, dt);
         if (rowLabel != null) {
@@ -149,7 +149,7 @@ public final class Dropdown extends Widget implements UiRoot.Overlay {
             s.roundRect(x, y, w, h, NumenStyle.R_CONTROL, overlay, 0, 0f);
         }
         line.draw(s, c, x, y, w, h, open, hovered, false, nowMs);
-        s.drawText(TextClip.fit(s, selectedItem(), Math.max(0, w - NumenStyle.FIELD_PAD - 16)), x + NumenStyle.FIELD_PAD,
+        s.drawText(TextClip.fitWithin(s, selectedItem(), Math.max(0, w - NumenStyle.FIELD_PAD - 16)), x + NumenStyle.FIELD_PAD,
                 NumenStyle.textTop(y, h), enabled ? c.textPrimary() : c.textMuted(), false);
         s.drawIcon(open ? "chevron-up" : "down", x + w - CHEVRON - 4, y + (h - CHEVRON) / 2f, CHEVRON, c.textMuted());
     }
@@ -169,7 +169,7 @@ public final class Dropdown extends Widget implements UiRoot.Overlay {
         int valueRight = chevronX - 4;
         int room = valueRight - (x + rowInset) - s.textWidth(rowLabel) - 8;
         boolean none = items.isEmpty() && emptyText != null;
-        String value = TextClip.fit(s, none ? emptyText : selectedItem(), Math.max(0, room));
+        String value = TextClip.fitWithin(s, none ? emptyText : selectedItem(), Math.max(0, room));
         int color = none ? c.warning() : enabled ? c.textSecondary() : c.textMuted();
         s.drawText(value, valueRight - s.textWidth(value), ty, color, false);
     }
@@ -258,24 +258,26 @@ public final class Dropdown extends Widget implements UiRoot.Overlay {
             s.drawText(items.get(idx), px + 5, NumenStyle.textTop(ry, rowHCached), idx == selected || hov ? c.textPrimary() : c.textSecondary(), false);
             if (idx < details.size()) {
                 int room = pw - NumenStyle.SCROLLBAR_W - 5 - (5 + s.textWidth(items.get(idx)) + 8);
-                String d = com.dwinovo.numen.api.client.ui.TextClip.fit(s, details.get(idx), Math.max(0, room));
+                String d = com.dwinovo.numen.api.client.ui.TextClip.fitWithin(s, details.get(idx), Math.max(0, room));
                 s.drawText(d, px + pw - NumenStyle.SCROLLBAR_W - 5 - s.textWidth(d), NumenStyle.textTop(ry, rowHCached), c.textSecondary(), false);
             }
         }
         // 装不下全部条目时画滚动拇指——告诉玩家"下面还有,滚轮翻"。
         if (items.size() > rows) {
             int trackH = rows * rowHCached;
-            int thumbH = Math.max(8, trackH * rows / items.size());
-            int thumbY = py + (int) ((trackH - thumbH)
-                    * (double) popupScroll / Math.max(1, maxPopupScroll()));
-            s.fillRect(px + pw - NumenStyle.SCROLLBAR_W, thumbY, NumenStyle.SCROLLBAR_W, thumbH, c.divider());
+            if (trackH > 0) {
+                int thumbH = Math.min(trackH, Math.max(8, trackH * rows / items.size()));
+                double ratio = Math.max(0.0, Math.min(1.0, (double) popupScroll / Math.max(1, maxPopupScroll())));
+                int thumbY = py + (int) ((trackH - thumbH) * ratio);
+                s.fillRect(px + pw - NumenStyle.SCROLLBAR_W, thumbY, NumenStyle.SCROLLBAR_W, thumbH, c.divider());
+            }
         }
         s.popScissor();
     }
 
     @Override
     public boolean overlayClicked(double mx, double my, int button) {
-        if (!inPopup(mx, my)) return false;
+        if (button != 0 || !inPopup(mx, my)) return false;
         int row = (int) ((my - placement().y()) / rowHCached);
         int idx = popupScroll + row;
         if (idx >= 0 && idx < items.size()) {
@@ -289,7 +291,11 @@ public final class Dropdown extends Widget implements UiRoot.Overlay {
 
     @Override
     public boolean overlayScrolled(double mx, double my, double delta) {
-        if (!inPopup(mx, my)) return false;
+        if (!inPopup(mx, my)) {
+            closeOverlay();
+            if (root != null) root.closeOverlay(this);
+            return true;
+        }
         popupScroll = Math.max(0, Math.min(popupScroll - (int) Math.signum(delta), maxPopupScroll()));
         return true;
     }

@@ -54,7 +54,7 @@ final class Projections {
 
     static LitematicaApi.Placement describe(SchematicPlacement placement, boolean selected) {
         int[] count = {0};
-        forEachCell(placement, (pos, state) -> count[0]++);
+        forEachCell(placement, Integer.MIN_VALUE, Integer.MAX_VALUE, (pos, state) -> count[0]++);
         return new LitematicaApi.Placement(placement.getName(),
                 Optional.ofNullable(placement.getSchematicFile()).map(java.io.File::getName),
                 placement.getOrigin().immutable(),
@@ -70,7 +70,8 @@ final class Projections {
     private static Optional<LitematicaApi.Bounds> bounds(SchematicPlacement placement) {
         List<Box> boxes = new ArrayList<>();
         for (Map.Entry<String, Box> entry : placement.getSubRegionBoxes(SubRegionPlacement.RequiredEnabled.ANY).entrySet()) {
-            if (placement.getRelativeSubRegionPlacement(entry.getKey()).isEnabled()) {
+            SubRegionPlacement sub = placement.getRelativeSubRegionPlacement(entry.getKey());
+            if (sub != null && sub.isEnabled()) {
                 boxes.add(entry.getValue());
             }
         }
@@ -123,23 +124,27 @@ final class Projections {
             return List.of();
         }
         int[] perLayer = new int[highest - lowest + 1];
-        int[] total = {0};
-        forEachCell(placement, (pos, state) -> {
+        var scan = new Object() {
+            int total;
+            List<BlockAt> cells = new ArrayList<>();
+        };
+        forEachCell(placement, lowest, highest, (pos, state) -> {
             if (pos.getY() >= lowest && pos.getY() <= highest) {
                 perLayer[pos.getY() - lowest]++;
-                total[0]++;
+                scan.total++;
+                if (scan.cells != null) {
+                    if (scan.total <= LuaCodecs.MAX_CELLS) {
+                        scan.cells.add(new BlockAt(BlockStateParser.serialize(state), pos.immutable()));
+                    } else {
+                        scan.cells = null;
+                    }
+                }
             }
         });
-        if (total[0] > LuaCodecs.MAX_CELLS) {
-            throw tooMany(asked, askedTo, lowest, perLayer, total[0], named);
+        if (scan.total > LuaCodecs.MAX_CELLS) {
+            throw tooMany(asked, askedTo, lowest, perLayer, scan.total, named);
         }
-        List<BlockAt> cells = new ArrayList<>(total[0]);
-        forEachCell(placement, (pos, state) -> {
-            if (pos.getY() >= lowest && pos.getY() <= highest) {
-                cells.add(new BlockAt(BlockStateParser.serialize(state), pos.immutable()));
-            }
-        });
-        return cells;
+        return scan.cells;
     }
 
     /** @param lowest {@code perLayer} 的第一层,即要的范围里投影够得到的最低一层 */
@@ -157,6 +162,22 @@ final class Projections {
         return new ApiError(ErrorKind.BAD_ARGUMENT, message + " Layers " + lowest + " to " + last + " fit.",
                 Call.of("litematica.placement_cells", args),
                 Map.of("cells", (long) total, "limit", (long) LuaCodecs.MAX_CELLS, "fits_to", (long) last));
+    }
+
+    /** 按世界坐标分块提取，单层很大的投影也能按片接入工程。 */
+    static List<BlockAt> box(BlockPos first, BlockPos second, String named) {
+        SchematicPlacement placement = find(named);
+        int minX = Math.min(first.getX(), second.getX()), maxX = Math.max(first.getX(), second.getX());
+        int minZ = Math.min(first.getZ(), second.getZ()), maxZ = Math.max(first.getZ(), second.getZ());
+        List<BlockAt> out = new ArrayList<>();
+        forEachCell(placement, Math.min(first.getY(), second.getY()), Math.max(first.getY(), second.getY()), (pos, state) -> {
+            if (pos.getX() < minX || pos.getX() > maxX || pos.getZ() < minZ || pos.getZ() > maxZ) return;
+            if (out.size() == 4096) {
+                throw new ApiError(ErrorKind.BAD_ARGUMENT, "More than 4096 projected cells. Split the box into smaller areas.", null);
+            }
+            out.add(new BlockAt(BlockStateParser.serialize(state), pos.immutable()));
+        });
+        return out;
     }
 
     /** 点名的那份,没点名就是主人选中的。 */
@@ -188,7 +209,7 @@ final class Projections {
      * 一个投影里每个有方块的格:开着的子区域,不含空气与结构空位(Litematica 放置时同样跳过结构空位)。回调拿到的是世界坐标
      * (同一个可变对象,要留就拷贝)与放进世界时的方块状态。
      */
-    private static void forEachCell(SchematicPlacement placement, BiConsumer<BlockPos.MutableBlockPos, BlockState> visitor) {
+    private static void forEachCell(SchematicPlacement placement, int minY, int maxY, BiConsumer<BlockPos.MutableBlockPos, BlockState> visitor) {
         LitematicaSchematic schematic = placement.getSchematic();
         Rotation turned = placement.getRotation();
         Mirror mirrored = placement.getMirror();
@@ -213,7 +234,11 @@ final class Projections {
             int offsetZ = posMinRel.getZ() - regionPos.getZ();
             BlockPos.MutableBlockPos within = new BlockPos.MutableBlockPos();
             BlockPos.MutableBlockPos world = new BlockPos.MutableBlockPos();
-            for (int y = 0; y < Math.abs(regionSize.getY()); y++) {
+            long bottom = (long) total.getY() + offsetY;
+            int height = Math.abs(regionSize.getY());
+            int start = Layers.clippedIndex(minY, bottom, height);
+            int end = Layers.clippedIndex((long) maxY + 1, bottom, height);
+            for (int y = start; y < end; y++) {
                 for (int z = 0; z < Math.abs(regionSize.getZ()); z++) {
                     for (int x = 0; x < Math.abs(regionSize.getX()); x++) {
                         BlockState state = container.get(x, y, z);

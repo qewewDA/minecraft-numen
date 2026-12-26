@@ -88,7 +88,7 @@ public final class StepDots extends Widget {
 
     @Override
     public void render(IDrawSurface s, NumenTheme.Colors c, int mouseX, int mouseY, long nowMs) {
-        long dt = lastFrameMs < 0 ? 1000 : nowMs - lastFrameMs;
+        long dt = lastFrameMs < 0 ? 1000 : Math.max(0L, nowMs - lastFrameMs);
         lastFrameMs = nowMs;
         hoverT = NumenStyle.hoverStep(hoverT, enabled && contains(mouseX, mouseY), dt);
         if (!enabled) s.pushAlpha(0.4f);
@@ -108,10 +108,10 @@ public final class StepDots extends Widget {
 
         Step cur = steps.get(selected);
         int left = x + NumenStyle.FIELD_PAD + 1, right = px - GAP, ty = NumenStyle.textTop(y, h);
-        String name = TextClip.fit(s, label.text(cur.label(), nowMs, false), Math.max(0, right - left));
+        String name = TextClip.fitWithin(s, label.text(cur.label(), nowMs, false), Math.max(0, right - left));
         s.drawText(name, left, ty, PanelPalette.fade(c.textPrimary(), label.alpha(nowMs)), false);
         int noteX = left + s.textWidth(name) + GAP;
-        String note = TextClip.fit(s, detail.text(cur.detail(), nowMs, false), Math.max(0, right - noteX));
+        String note = TextClip.fitWithin(s, detail.text(cur.detail(), nowMs, false), Math.max(0, right - noteX));
         if (!note.isEmpty()) {
             s.drawText(note, noteX, ty, PanelPalette.fade(c.textMuted(), detail.alpha(nowMs)), false);
         }
@@ -128,7 +128,7 @@ public final class StepDots extends Widget {
 
     @Override
     public boolean mouseDragged(double mx, double my, double dx, double dy) {
-        if (!dragging) return false;
+        if (!dragging || !enabled) return false;
         pick(stepAt(mx));
         return true;
     }

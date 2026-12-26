@@ -47,6 +47,8 @@ public final class Frame {
     private PanelPalette palette;
     private int mouseX = NO_POINTER, mouseY = NO_POINTER;
     private long now;
+    /** 退场渲染深度:大于 0 时不判悬停、不登记点击与滚轮。 */
+    private int inertDepth;
 
     /**
      * @param motion 过渡时长的换算:给名义上的毫秒数,返回这台机器上真走多久(减少动效时是 0)
@@ -70,6 +72,7 @@ public final class Frame {
         hits.clear();
         wheels.clear();
         clips.clear();
+        inertDepth = 0;
     }
 
     public IDrawSurface surface() {
@@ -98,6 +101,15 @@ public final class Frame {
         return motion.applyAsInt(1) == 0;
     }
 
+    /** 进入只画不交互的退场层(配对 {@link #popInert}):不判悬停、不登记点击与滚轮。 */
+    public void pushInert() {
+        inertDepth++;
+    }
+
+    public void popInert() {
+        if (inertDepth > 0) inertDepth--;
+    }
+
     // ---- 裁剪 ----
 
     /** 之后画的与登记的都裁到这个矩形里(与外面的裁剪框取交),到对应的 {@link #popClip}。 */
@@ -123,6 +135,7 @@ public final class Frame {
 
     /** 指针此刻在不在这个矩形上(裁剪框外面的不算)。 */
     public boolean over(int x, int y, int w, int h) {
+        if (inertDepth > 0) return false;
         if (mouseX < x || mouseX >= x + w || mouseY < y || mouseY >= y + h) return false;
         if (clips.isEmpty()) return true;
         int[] c = clips.get(clips.size() - 1);
@@ -147,7 +160,7 @@ public final class Frame {
 
     /** 能点,指针停在上面时有一句提示({@code tip} 为 null 就没有)。 */
     public void hit(int x, int y, int w, int h, Runnable run, String tip) {
-        if (run == null) return;
+        if (run == null || inertDepth > 0) return;
         int[] r = clipped(x, y, w, h);
         if (r != null) hits.add(new Hit(r[0], r[1], r[2], r[3], run, tip));
     }
@@ -159,6 +172,7 @@ public final class Frame {
 
     /** 这个矩形能滚:滚轮在它上面转时把转的格数交给 {@code scroll}(往上为正)。 */
     public void wheel(int x, int y, int w, int h, DoubleConsumer scroll) {
+        if (inertDepth > 0) return;
         int[] r = clipped(x, y, w, h);
         if (r != null) wheels.add(new Wheel(r[0], r[1], r[2], r[3], scroll));
     }

@@ -39,6 +39,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.stream.Collectors;
 
 /**
@@ -117,12 +118,13 @@ final class Seat {
         return seats.world().database().write(tx -> {
             ConversationOpened record = HerRecord.open(tx, companion, System.currentTimeMillis());
             List<SeatEvent> queue = HerQueue.snapshot(tx, companion);
+            long queueLastSeq = HerQueue.lastSeq(tx, companion);
             List<NoteBook.Header> memory = HerMemory.index(tx, companion);
             List<SeatEvent> unfolded = Expansion.unfold(tx, roster, companion, queue);
             int unread = Expansion.unreadChats(tx, companion, queue);
             tx.afterCommit(() -> take(connection, version));
             return new Opened(seats.generation(companion), version, record, unfolded, memory,
-                    seats.world().timers().schedules(companion), unread);
+                    seats.world().timers().schedules(companion), unread, queueLastSeq);
         });
     }
 
@@ -153,13 +155,21 @@ final class Seat {
      */
     void detach(SeatConnection connection) {
         List<Run> cut = new ArrayList<>();
+        Origin before;
         synchronized (this) {
             if (attached != connection) {
                 return;
             }
             attached = null;
             arriving.clear();   // 存了还没被指着的图,随上传它们的连接一起不算在路上了
-            seats.occupancyChanged(companion);
+            before = origin;
+            origin = null;
+            try {
+                seats.occupancyChanged(companion);
+            } catch (RejectedExecutionException shuttingDown) {
+                Constants.LOG.debug("[numen-seat] skipped occupancy update for {} during detach: {}",
+                        companion, shuttingDown.getClass().getSimpleName());
+            }
             for (Run run : running.values()) {
                 if (run.by == connection && !run.detached) {
                     run.detached = true;
@@ -169,9 +179,16 @@ final class Seat {
         }
         for (Run run : cut) {
             run.answer.cancel(true);   // 等答复的那个处理线程不必再等:答复没有去处了
-            seats.world().main().execute(() -> seats.world().programs().cutOff(companion, run.program, false));
+            try {
+                seats.world().main().execute(() -> seats.world().programs().cutOff(companion, run.program, false));
+            } catch (RejectedExecutionException shuttingDown) {
+                Constants.LOG.debug("[numen-seat] skipped cutting off program {} for {} during detach: {}",
+                        run.program, companion, shuttingDown.getClass().getSimpleName());
+            }
         }
-        turnBegan(null, Set.of());   // 大脑走了,这一轮不会再有 run/ended
+        if (before != null) {
+            working(before, false);   // 大脑走了,这一轮不会再有 run/ended
+        }
     }
 
     // ---- 事件 ----
@@ -242,7 +259,15 @@ final class Seat {
      * 引用的(与取图回来是同一个算法 {@link PictureRefs#in}),加上队列里还没处理的条目带着的。
      */
     private void prunePictures(Tx tx) {
-        Set<String> inUse = new HashSet<>(HerQueue.pictureIds(tx, companion));
+        HerQueue.Snapshot queue = HerQueue.readSnapshot(tx, companion);
+        if (queue.hadDamagedRows()) {
+            Constants.LOG.warn("[numen-seat] skipped picture pruning for {}: queue contains damaged rows", companion);
+            return;
+        }
+        Set<String> inUse = queue.events().stream()
+                .flatMap(event -> event.entry().pictures().stream())
+                .map(PictureRef::id)
+                .collect(Collectors.toCollection(HashSet::new));
         inUse.addAll(arriving);
         HerRecord.context(tx, companion).ifPresent(context -> inUse.addAll(picturesOf(context.opening().rows())));
         HerRecord.deletePicturesExcept(tx, companion, inUse);
@@ -599,7 +624,17 @@ final class Seat {
                         + " is already running on this seat");
             }
         }
-        seats.world().main().execute(() -> start(run, believed, code));
+        try {
+            seats.world().main().execute(() -> start(run, believed, code));
+        } catch (RuntimeException | Error e) {
+            synchronized (this) {
+                if (running.get(program) == run) {
+                    running.remove(program, run);
+                }
+                run.answer.completeExceptionally(e);
+            }
+            throw e;
+        }
         try {
             return run.answer.get();
         } catch (ExecutionException failed) {
@@ -623,8 +658,16 @@ final class Seat {
                 return;
             }
         }
-        seats.world().programs().run(companion, run.program, code, run.description, Modules.of(companion),
-                () -> accepted(run), outcome -> finished(run, outcome));
+        try {
+            seats.world().programs().run(companion, run.program, code, run.description, Modules.of(companion),
+                    () -> accepted(run), outcome -> finished(run, outcome));
+        } catch (Throwable t) {
+            synchronized (this) {
+                running.remove(run.program, run);
+                run.answer.completeExceptionally(t);
+            }
+            throw t;
+        }
     }
 
     private void accepted(Run run) {
@@ -643,19 +686,23 @@ final class Seat {
         SeatState state = world.state(companion);
         long generation = seats.generation(companion);
         ProgramResult result = new ProgramResult(run.program, outcome, generation, state);
+        boolean replyCaller;
+        boolean notifyOwner;
         synchronized (this) {
             running.remove(run.program, run);
-            if (!run.accepted && !run.detached) {
-                run.answer.complete(Optional.of(result));
-                return;
-            }
-            if (!run.detached && run.by.programEnded(companion, result)) {
-                return;
-            }
-            EventQueue.Entry entry = NumenEvents.programEnded(world.dayTime(), run.program, run.description, outcome,
-                    System.currentTimeMillis());
-            seats.store(companion, List.of(SeatEvent.ofOutcome(companion, generation, entry, outcome, state.gameTime(), state.dayTime())));
+            replyCaller = !run.accepted && !run.detached;
+            notifyOwner = !replyCaller && !run.detached;
         }
+        if (replyCaller) {
+            run.answer.complete(Optional.of(result));
+            return;
+        }
+        if (notifyOwner && run.by.programEnded(companion, result)) {
+            return;
+        }
+        EventQueue.Entry entry = NumenEvents.programEnded(world.dayTime(), run.program, run.description, outcome,
+                System.currentTimeMillis());
+        seats.store(companion, List.of(SeatEvent.ofOutcome(companion, generation, entry, outcome, state.gameTime(), state.dayTime())));
     }
 
     /** 当场切断程序。 */

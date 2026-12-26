@@ -17,6 +17,7 @@ import com.dwinovo.numen.plugins.minecraft.task.interact.InteractAtTaskRecord;
 import com.dwinovo.numen.plugins.minecraft.task.interact.InteractEntityCompanionTask;
 import com.dwinovo.numen.plugins.minecraft.task.interact.InteractEntityTaskRecord;
 import com.dwinovo.numen.plugins.minecraft.task.inventory.GuiItemsCompanionTask;
+import com.dwinovo.numen.plugins.minecraft.tools.ContainerOps;
 import com.dwinovo.numen.plugins.minecraft.task.inventory.GuiItemsTaskRecord;
 import com.dwinovo.numen.plugins.minecraft.task.station.StationTaskRecord.Deed;
 import com.dwinovo.numen.plugins.minecraft.task.station.StationTaskRecord.Move;
@@ -80,6 +81,9 @@ public final class StationCompanionTask<V> extends AbstractCompanionTask<Station
         List<Precondition> checks = new ArrayList<>();
         if (r.block != null) {
             checks.add(() -> {
+                if (!player.level().isLoaded(r.block)) {
+                    return new Precondition.Failure(cell() + " is not loaded", FailureType.TARGET_LOST);
+                }
                 BlockState state = player.level().getBlockState(r.block);
                 return state.hasBlockEntity() || state.getMenuProvider(player.level(), r.block) != null ? null
                         : new Precondition.Failure(name(state) + " at " + cell() + " cannot be opened: it is not "
@@ -97,7 +101,13 @@ public final class StationCompanionTask<V> extends AbstractCompanionTask<Station
 
     @Override
     protected void onStart() {
-        where = r.block != null ? name(player.level().getBlockState(r.block)) + " at " + cell() : r.entity.label();
+        if (r.block != null) {
+            where = player.level().isLoaded(r.block)
+                    ? name(player.level().getBlockState(r.block)) + " at " + cell()
+                    : r.kind + " at " + cell();
+        } else {
+            where = r.entity.label();
+        }
     }
 
     @Override
@@ -159,8 +169,10 @@ public final class StationCompanionTask<V> extends AbstractCompanionTask<Station
     /** 搬一步:子活搬完把搬了什么记进这一步;一件都没有而这一步许它没有,照样往下走。 */
     private TaskState move(Move step) {
         if (mover == null) {
+            int[] slots = step.put() && step.slots() == null
+                    ? ContainerOps.furnaceSlots(opened, player, step.which()) : step.slots();
             mover = new GuiItemsCompanionTask(player, new GuiItemsTaskRecord(r.source,
-                    player.level().getGameTime() + MOVE_TICKS, step.which(), step.count(), step.put(), step.slots()));
+                    player.level().getGameTime() + MOVE_TICKS, step.which(), step.count(), step.put(), slots));
         }
         GuiItemsCompanionTask moving = mover;
         TaskResult moved = runChild(moving);
@@ -172,6 +184,12 @@ public final class StationCompanionTask<V> extends AbstractCompanionTask<Station
         String line = line(step);
         if (line != null) {
             done.add(line);
+        }
+        if (moved.success() && step.put() && step.slots() == null) {
+            String reminder = ContainerOps.checkBack(r.source, r.block, opened);
+            if (reminder != null) {
+                done.add(reminder);
+            }
         }
         if (!moved.success()) {
             boolean none = lastFailure() == FailureType.TARGET_LOST;

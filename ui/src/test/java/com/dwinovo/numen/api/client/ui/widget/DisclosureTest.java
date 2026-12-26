@@ -63,4 +63,16 @@ class DisclosureTest {
         assertTrue(r.open(), "点击翻宿主手里的开合");
         assertFalse(r.value() > 0f, "翻过去只是改了目标,高度要等按帧推进");
     }
+
+    @Test
+    void rightClickOrOutsideClickOrDisabledDoesNotToggle() {
+        Reveal r = new Reveal();
+        Disclosure d = new Disclosure("高级设置", r);
+        d.setBounds(20, 40, 200, 18);
+        assertFalse(d.mouseClicked(25, 45, 1));
+        assertFalse(d.mouseClicked(0, 0, 0));
+        d.setEnabled(false);
+        assertFalse(d.mouseClicked(25, 45, 0));
+        assertFalse(r.open());
+    }
 }

@@ -20,7 +20,11 @@ import net.minecraft.world.level.block.state.BlockState;
  *
  * <p>挖是拆这一格;放是往这一格里放那块方块的物品,接住坠落倒的水是放一桶水。
  */
-record GateTerrain(Gate gate) implements TerrainPolicy {
+record GateTerrain(Gate gate, java.util.function.Function<BlockPos, Action.DigPurpose> purpose) implements TerrainPolicy {
+
+    GateTerrain(Gate gate) {
+        this(gate, pos -> Action.DigPurpose.TARGET);
+    }
 
     @Override
     public Permit judge(Change change, BlockPos pos, BlockState state, BlockGetter view) {
@@ -34,9 +38,9 @@ record GateTerrain(Gate gate) implements TerrainPolicy {
     }
 
     /** 对 {@code pos}(此刻是 {@code state})做 {@code change} 是权限层的哪个动作:挖是拆这一格,放是往里放那块方块的物品。 */
-    static Action action(Change change, BlockPos pos, BlockState state) {
+    private Action action(Change change, BlockPos pos, BlockState state) {
         if (change instanceof Change.Dig) {
-            return Action.breakBlock(pos, state);
+            return Action.breakBlock(pos, state, purpose.apply(pos));
         } else {
             Change.Place place = (Change.Place) change;
             return Action.place(pos, state, itemOf(place));

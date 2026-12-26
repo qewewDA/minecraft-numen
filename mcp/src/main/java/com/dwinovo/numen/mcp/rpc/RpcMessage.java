@@ -8,8 +8,10 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * JSON-RPC 2.0 的一条消息:请求、通知或答复。消息与 JSON 之间的换算只在这里。
@@ -19,6 +21,9 @@ import java.util.List;
 public sealed interface RpcMessage {
 
     String VERSION = "2.0";
+    /** 数值长度与指数上限,避免 {@link BigDecimal} 指数炸弹或超长数字消耗 CPU/内存。 */
+    int MAX_NUMBER_LENGTH = 64;
+    int MAX_EXPONENT_ABS = 1000;
 
     /** 要答复的请求。{@code params} 没有是空对象。 */
     record Request(JsonPrimitive id, String method, JsonObject params) implements RpcMessage {
@@ -130,7 +135,7 @@ public sealed interface RpcMessage {
         if (id != null && !id.isJsonNull() && !(id instanceof JsonPrimitive p && (p.isString() || p.isNumber()))) {
             throw new RpcException(RpcError.INVALID_REQUEST, "Invalid Request: id must be a string or a number");
         }
-        JsonPrimitive idValue = id instanceof JsonPrimitive p ? canonicalId(p) : null;
+        JsonPrimitive idValue = id instanceof JsonPrimitive p ? parseId(p) : null;
         String method = string(o.get("method"));
         JsonObject params = o.get("params") instanceof JsonObject p ? p : null;
         if (o.has("params") && params == null && !o.get("params").isJsonNull()) {
@@ -140,7 +145,7 @@ public sealed interface RpcMessage {
             return idValue == null ? new Notification(method, params) : new Request(idValue, method, params);
         }
         if (o.get("error") instanceof JsonObject e) {
-            int code = e.get("code") instanceof JsonPrimitive c && c.isNumber() ? c.getAsInt() : RpcError.INTERNAL_ERROR;
+            int code = parseErrorCode(e.get("code"));
             String message = string(e.get("message"));
             return Response.failed(idValue, new RpcError(code, message == null ? "" : message, e.get("data")));
         }
@@ -152,16 +157,93 @@ public sealed interface RpcMessage {
 
     /**
      * 整数编号统一成 {@code long}:Gson 读出来的数字与我们自己用 {@code long} 造的编号值相等、哈希却不同,不统一的话答复在表里找不到
-     * 它的请求。写回去仍是同一个数。
+     * 它的请求。写回去仍是同一个数。先校验原始文本长度与指数,不调用 {@link BigDecimal#toBigInteger()},避免超大指数触发内存/CPU 炸弹。
      */
     static JsonPrimitive canonicalId(JsonPrimitive id) {
         if (id.isNumber()) {
-            java.math.BigDecimal value = id.getAsBigDecimal();
-            if (value.stripTrailingZeros().scale() <= 0 && value.toBigInteger().bitLength() < 64) {
-                return new JsonPrimitive(value.longValueExact());
+            String raw = id.getAsString();
+            if (!isFiniteBoundedNumber(raw)) {
+                return id;
+            }
+            try {
+                BigDecimal value = id.getAsBigDecimal().stripTrailingZeros();
+                if (value.scale() <= 0 && value.precision() - value.scale() <= 19) {
+                    return new JsonPrimitive(value.longValueExact());
+                }
+            } catch (NumberFormatException | ArithmeticException ignored) {
+                return id;
             }
         }
         return id;
+    }
+
+    private static JsonPrimitive parseId(JsonPrimitive id) throws RpcException {
+        if (!id.isNumber()) {
+            return id;
+        }
+        String raw = id.getAsString();
+        if (!isFiniteBoundedNumber(raw)) {
+            throw new RpcException(RpcError.INVALID_REQUEST, "Invalid Request: id must be a finite bounded number");
+        }
+        BigDecimal value;
+        try {
+            value = id.getAsBigDecimal().stripTrailingZeros();
+        } catch (NumberFormatException invalid) {
+            throw new RpcException(RpcError.INVALID_REQUEST, "Invalid Request: id is not a valid number");
+        }
+        if (value.scale() <= 0 && value.precision() - value.scale() <= 19) {
+            try {
+                return new JsonPrimitive(value.longValueExact());
+            } catch (ArithmeticException overflow) {
+                return id;
+            }
+        }
+        return id;
+    }
+
+    private static int parseErrorCode(JsonElement element) throws RpcException {
+        if (!(element instanceof JsonPrimitive c && c.isNumber())) {
+            return RpcError.INTERNAL_ERROR;
+        }
+        String raw = c.getAsString();
+        if (!isFiniteBoundedNumber(raw)) {
+            throw new RpcException(RpcError.INVALID_REQUEST, "Invalid Request: error.code must be a finite bounded number");
+        }
+        try {
+            BigDecimal value = c.getAsBigDecimal().stripTrailingZeros();
+            if (value.scale() > 0 || value.precision() - value.scale() > 10) {
+                throw new RpcException(RpcError.INVALID_REQUEST, "Invalid Request: error.code must be a 32-bit integer");
+            }
+            return value.intValueExact();
+        } catch (NumberFormatException | ArithmeticException invalid) {
+            throw new RpcException(RpcError.INVALID_REQUEST, "Invalid Request: error.code is out of range");
+        }
+    }
+
+    private static boolean isFiniteBoundedNumber(String raw) {
+        if (raw == null || raw.isEmpty() || raw.length() > MAX_NUMBER_LENGTH) {
+            return false;
+        }
+        String lower = raw.toLowerCase(Locale.ROOT);
+        if (lower.contains("nan") || lower.contains("inf")) {
+            return false;
+        }
+        int e = lower.indexOf('e');
+        if (e >= 0) {
+            String expPart = lower.substring(e + 1);
+            if (expPart.isEmpty()) {
+                return false;
+            }
+            try {
+                int exp = Integer.parseInt(expPart);
+                if (Math.abs((long) exp) > MAX_EXPONENT_ABS) {
+                    return false;
+                }
+            } catch (NumberFormatException badExp) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String string(JsonElement e) {

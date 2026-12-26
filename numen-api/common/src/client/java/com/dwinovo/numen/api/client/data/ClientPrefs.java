@@ -30,6 +30,9 @@ public final class ClientPrefs {
     private static boolean reducedMotion;
     private static boolean railCollapsed;
     private static boolean paneOpen;
+    private static boolean careAlerts = true;
+    private static boolean safeEnter;
+    private static boolean smallImages;
     /** 最近用过的斜杠命令名,最新在前。排序归命令层,这里只负责存。 */
     private static final java.util.List<String> recentCommands = new java.util.ArrayList<>();
 
@@ -49,6 +52,9 @@ public final class ClientPrefs {
             if (o.has("reducedMotion")) reducedMotion = o.get("reducedMotion").getAsBoolean();
             if (o.has("railCollapsed")) railCollapsed = o.get("railCollapsed").getAsBoolean();
             if (o.has("paneOpen")) paneOpen = o.get("paneOpen").getAsBoolean();
+            careAlerts = !o.has("careAlerts") || o.get("careAlerts").getAsBoolean();
+            safeEnter = o.has("safeEnter") && o.get("safeEnter").getAsBoolean();
+            smallImages = o.has("smallImages") && o.get("smallImages").getAsBoolean();
             if (o.has("recentCommands") && o.get("recentCommands").isJsonArray()) {
                 for (var el : o.getAsJsonArray("recentCommands")) recentCommands.add(el.getAsString());
             }
@@ -116,6 +122,13 @@ public final class ClientPrefs {
         persist();
     }
 
+    public static boolean careAlerts() { return careAlerts; }
+    public static void setCareAlerts(boolean enabled) { careAlerts = enabled; persist(); }
+    public static boolean safeEnter() { return safeEnter; }
+    public static void setSafeEnter(boolean enabled) { safeEnter = enabled; persist(); }
+    public static boolean smallImages() { return smallImages; }
+    public static void setSmallImages(boolean enabled) { smallImages = enabled; persist(); }
+
     public static void setVoiceEnabled(boolean enabled) {
         voiceEnabled = enabled;
         persist();
@@ -143,6 +156,9 @@ public final class ClientPrefs {
         o.addProperty("reducedMotion", reducedMotion);
         o.addProperty("railCollapsed", railCollapsed);
         o.addProperty("paneOpen", paneOpen);
+        o.addProperty("careAlerts", careAlerts);
+        o.addProperty("safeEnter", safeEnter);
+        o.addProperty("smallImages", smallImages);
         com.google.gson.JsonArray recent = new com.google.gson.JsonArray();
         for (String name : recentCommands) recent.add(name);
         o.add("recentCommands", recent);

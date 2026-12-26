@@ -218,6 +218,37 @@ class ProtocolViewTest {
         }
     }
 
+    @Test
+    void duplicateOrphanAndPostHaltToolResultsAreDropped() {
+        List<ConvoState.Msg> history = List.of(
+                user("a"),
+                result("orphan"),
+                calls("c1"),
+                result("c1"),
+                result("c1"),
+                halt("cut"),
+                result("c1"),
+                user("b"));
+
+        List<ConvoState.Msg> wire = ProtocolView.forWire(history);
+
+        assertValid(wire, history);
+        long toolCount = wire.stream().filter(m -> m instanceof ConvoState.Msg.Tool).count();
+        assertEquals(1, toolCount);
+        assertEquals("c1", ((ConvoState.Msg.Tool) wire.get(2)).toolCallId());
+    }
+
+    @Test
+    void aLateToolResultAfterAHaltAlreadyFilledTheCallIsDropped() {
+        List<ConvoState.Msg> history = List.of(user("a"), calls("c1"), halt("interrupted"), result("c1"), user("b"));
+
+        List<ConvoState.Msg> wire = ProtocolView.forWire(history);
+
+        assertValid(wire, history);
+        assertEquals(4, wire.size());
+        assertEquals("interrupted", text(wire.get(2)));
+    }
+
     /** 服务商会拒的三种东西一样都不许有。 */
     private static void assertValid(List<ConvoState.Msg> wire, List<ConvoState.Msg> source) {
         Set<String> waiting = new HashSet<>();

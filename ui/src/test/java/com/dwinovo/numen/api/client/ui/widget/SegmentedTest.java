@@ -65,4 +65,14 @@ class SegmentedTest {
         assertEquals(dividers.get(0).x(), middle.x(), 1e-4, "its left edge is the left divider's");
         assertEquals(dividers.get(1).x() + dividers.get(1).w(), middle.x() + middle.w(), 1e-4, "its right edge is the right divider's");
     }
+
+    @Test
+    void emptyLabelsDoNotCrashOrDraw() {
+        RecordingSurface s = new RecordingSurface();
+        assertEquals(0, Segmented.widthFor(List.of(), String::length));
+        assertEquals(10, Segmented.cellLeft(10, 80, 0, 0));
+        assertEquals(0, Segmented.cellAt(10, 80, 0, 20));
+        Segmented.paint(s, INKS, null, List.of(), 10, 5, 100, Segmented.H, 0f, -1);
+        assertEquals(0, s.rects.size());
+    }
 }

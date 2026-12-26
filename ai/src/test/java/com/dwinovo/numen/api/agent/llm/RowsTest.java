@@ -296,6 +296,90 @@ class RowsTest {
         assertEquals(2, Rows.lines(rows).size());
     }
 
+    @Test
+    void multipleThinkingBlocksRoundTripWithPairedSignatures() {
+        JsonObject block1 = new JsonObject();
+        block1.addProperty("type", "thinking");
+        block1.addProperty("thinking", "first");
+        block1.addProperty("signature", "sig-1");
+        JsonObject block2 = new JsonObject();
+        block2.addProperty("type", "thinking");
+        block2.addProperty("thinking", "second");
+        block2.addProperty("signature", "sig-2");
+        com.google.gson.JsonArray blocks = new com.google.gson.JsonArray();
+        blocks.add(block1);
+        blocks.add(block2);
+        JsonObject extras = new JsonObject();
+        extras.add(AnthropicProvider.THINKING_BLOCKS_KEY, blocks);
+        extras.addProperty("other", "kept");
+        ConvoState.Msg multi = new ConvoState.Msg.Assistant(
+                new AssistantTurn("done", List.of(), extras, "firstsecond", "anthropic/vendor/model"));
+
+        List<JsonObject> rows = write(new Rows.Writer("1.0"), USER, multi);
+        assertEquals(List.of(USER, multi), context(rows));
+        assertEquals("sig-1", rows.get(1).getAsJsonObject("message").getAsJsonArray("content")
+                .get(0).getAsJsonObject().get("signature").getAsString());
+        assertEquals("sig-2", rows.get(2).getAsJsonObject("message").getAsJsonArray("content")
+                .get(0).getAsJsonObject().get("signature").getAsString());
+        assertFalse(rows.get(1).getAsJsonObject("extras").has(AnthropicProvider.THINKING_BLOCKS_KEY));
+    }
+
+    @Test
+    void legacySingleThinkingRowWithExtraSignatureStillLoads() {
+        JsonObject legacy = new JsonObject();
+        legacy.addProperty("type", Rows.ASSISTANT);
+        legacy.addProperty("uuid", "a1");
+        legacy.addProperty("timestamp", "2026-01-01T00:00:00Z");
+        JsonObject extras = new JsonObject();
+        extras.addProperty(AnthropicProvider.SIGNATURE_KEY, "legacy-sig");
+        legacy.add("extras", extras);
+        JsonObject thinking = new JsonObject();
+        thinking.addProperty("type", "thinking");
+        thinking.addProperty("thinking", "old thought");
+        com.google.gson.JsonArray content = new com.google.gson.JsonArray();
+        content.add(thinking);
+        JsonObject message = new JsonObject();
+        message.addProperty("id", "msg_legacy");
+        message.add("content", content);
+        legacy.add("message", message);
+
+        ConvoState.Msg.Assistant read = (ConvoState.Msg.Assistant) context(List.of(legacy)).get(0);
+        assertEquals("old thought", read.turn().reasoning());
+        assertEquals("legacy-sig", read.turn().extras().get(AnthropicProvider.SIGNATURE_KEY).getAsString());
+    }
+
+    @Test
+    void malformedUserContentAndErrorArgsDoNotThrow() {
+        JsonObject badUser = new JsonObject();
+        badUser.addProperty("type", Rows.USER);
+        badUser.addProperty("uuid", "u1");
+        badUser.addProperty("timestamp", "2026-01-01T00:00:00Z");
+        JsonObject userMsg = new JsonObject();
+        JsonObject objContent = new JsonObject();
+        objContent.addProperty("unexpected", true);
+        userMsg.add("content", objContent);
+        badUser.add("message", userMsg);
+
+        JsonObject badErr = new JsonObject();
+        badErr.addProperty("type", Rows.ASSISTANT);
+        badErr.addProperty("uuid", "e1");
+        badErr.addProperty("timestamp", "2026-01-01T00:00:00Z");
+        badErr.addProperty("isApiErrorMessage", true);
+        badErr.addProperty("code", "err.test");
+        com.google.gson.JsonArray args = new com.google.gson.JsonArray();
+        args.add("ok");
+        args.add(com.google.gson.JsonNull.INSTANCE);
+        args.add(new JsonObject());
+        badErr.add("args", args);
+        JsonObject errMsg = new JsonObject();
+        errMsg.add("content", new com.google.gson.JsonArray());
+        badErr.add("message", errMsg);
+
+        List<ConvoState.Msg> replayed = context(List.of(badUser, badErr));
+        assertEquals("{\"unexpected\":true}", ((ConvoState.Msg.User) replayed.get(0)).content());
+        assertEquals(List.of("ok", "", "{}"), ((ConvoState.Msg.Halt) replayed.get(1)).args());
+    }
+
     private static JsonObject goal(String condition, boolean met, String reason, boolean sentinel) {
         JsonObject o = new JsonObject();
         o.addProperty("condition", condition);

@@ -106,6 +106,18 @@ public final class LitematicaApi {
         return Projections.cells(args.from(), args.to().orElse(args.from()), args.placement().orElse(null));
     }
 
+    public record Area(@Doc("First corner in world coordinates.") BlockPos first,
+                       @Doc("Opposite corner, included.") BlockPos second,
+                       @Doc("The projection name.") @Omitted("the selected projection") Optional<String> placement) {}
+
+    @Fn("Read up to 4096 projected blocks inside an inclusive world box, for a smaller section of a large project.")
+    @Example("litematica.placement_box({x=0,y=64,z=0}, {x=15,y=79,z=15})")
+    @Note("Reads on the owner's client. Split larger boxes. Check minecraft.build_diff before saving a plan.")
+    @SeeAlso({"litematica.placements", "litematica.placement_cells"})
+    public static List<BlockAt> placementBox(ClientCall call, Area args) {
+        return Projections.box(args.first(), args.second(), args.placement().orElse(null));
+    }
+
     /** 预览什么。 */
     public record Show(@Doc("Your design: Cells, each a Block with the block for that cell written as /setblock takes it.")
                        List<BlockAt> cells,
@@ -124,5 +136,23 @@ public final class LitematicaApi {
     @SeeAlso({"litematica.placements", "minecraft.build"})
     public static Placement previewPlacement(ClientCall call, Show args) {
         return Preview.show(args.cells(), args.name());
+    }
+
+    @Doc("How many projected cells of this block type occur here, irrespective of block state.")
+    public record Material(String block, int cells) {}
+
+    @Doc("A 16 by 16 by 16 section. The corner is inclusive. Counts include projected cells only.")
+    public record Section(BlockPos corner, List<Material> materials) {}
+
+    @Doc("A bill of projected blocks, grouped by world section, with a combined total.")
+    public record Bill(int cells, List<Material> materials, List<Section> sections) {}
+
+    @Fn("Count projected block types by section and in total inside an inclusive box. Reads up to 4096 cells.")
+    @Example("litematica.placement_materials({x=-16,y=48,z=0}, {x=15,y=63,z=15})")
+    @Note("Read-only. Doors, beds and double slabs have different item costs. These are cell counts, not required items. "
+            + "Check minecraft.build_diff and a project preview before gathering materials or building.")
+    @SeeAlso({"litematica.placement_box", "minecraft.build_diff"})
+    public static Bill placementMaterials(ClientCall call, Area args) {
+        return ProjectionBill.count(placementBox(call, args));
     }
 }

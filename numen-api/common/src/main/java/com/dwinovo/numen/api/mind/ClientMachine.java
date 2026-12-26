@@ -79,10 +79,11 @@ public final class ClientMachine {
         this.root = root;
         this.home = new Home(root, io);
         this.library = new Home(root.resolve("library"), io);
+        this.models = new ModelCatalog(() -> Services.config().getProxy());
+        Token3Profiles.migrate(root, models);
         this.prefs = new ClientPrefs(home);
         this.hub = libraries(library, prefs);
         this.keychain = new Keychain(home);
-        this.models = new ModelCatalog(() -> Services.config().getProxy());
         this.providers = new ProviderLibrary(hub.library(ProviderLibrary.KIND), new Keys(keychain), models);
         this.desk = new LibraryDesk(new LibraryDesk.Sources() {
             @Override

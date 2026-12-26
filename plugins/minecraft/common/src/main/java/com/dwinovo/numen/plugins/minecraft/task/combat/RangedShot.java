@@ -50,7 +50,13 @@ final class RangedShot implements RangedWeapon.Shot {
     RangedShot(NumenPlayer player, boolean crossbow) {
         this.player = player;
         this.crossbow = crossbow;
-        player.gameMode.useItem(player, player.level(), player.getMainHandItem(), InteractionHand.MAIN_HAND);
+        ItemStack weapon = player.getMainHandItem();
+        if (crossbow && CrossbowItem.isCharged(weapon)) {
+            // Skip blind useItem on an already-charged crossbow so tickReadyToFire aims first.
+            state = State.READY_TO_FIRE;
+            return;
+        }
+        player.gameMode.useItem(player, player.level(), weapon, InteractionHand.MAIN_HAND);
     }
 
     /** 拉弓的刻数换算成箭速倍率(原版公式)。 */

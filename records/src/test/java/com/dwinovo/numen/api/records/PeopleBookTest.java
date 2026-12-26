@@ -7,6 +7,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -44,6 +47,33 @@ class PeopleBookTest {
 
             assertEquals(Map.of("u1", "Steve", "u2", "Alex"), db.read(r -> PeopleBook.names(r, Set.of("u1", "u2", "u3"))));
             assertEquals(Map.of(), db.read(r -> PeopleBook.names(r, Set.of())));
+            assertEquals(Map.of(), db.read(r -> PeopleBook.names(r, null)));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void namesChunksMoreThanAThousandIdsAndSkipsNullsAndDuplicates(Engine engine, @TempDir Path dir) throws Exception {
+        try (TestDb db = new TestDb(engine, dir, PeopleBook.SCHEMA)) {
+            int total = 1200;
+            Map<String, String> expected = new HashMap<>();
+            List<String> query = new ArrayList<>();
+            query.add(null);
+            db.run(tx -> {
+                for (int i = 0; i < total; i++) {
+                    String id = "u" + i;
+                    String name = "Player" + i;
+                    PeopleBook.put(tx, id, name, i);
+                    expected.put(id, name);
+                    query.add(id);
+                }
+            });
+            query.add("u0");
+            query.add("unseen");
+            query.add(null);
+
+            assertEquals(Map.of(), db.read(r -> PeopleBook.names(r, Arrays.<String>asList(null, null))));
+            assertEquals(expected, db.read(r -> PeopleBook.names(r, query)));
         }
     }
 }

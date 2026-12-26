@@ -149,12 +149,14 @@ public final class Groups {
         Chats.insertMember(tx, chat, party, now);
     }
 
-    /** 拿掉一个成员行并记事件;领头的走了,设置回到默认(全体回),存下来,不在读的时候算。 */
+    /** 拿掉一个成员行并记事件;领头的(只能是同伴)走了,设置回到默认(全体回),存下来,不在读的时候算。 */
     private static void drop(Tx tx, String chat, Party party, Message.Code code, long now) {
         Messages.appendEvent(tx, chat, code, List.of(party), now);
         Chats.deleteMember(tx, chat, party);
-        tx.update("UPDATE social_chats SET responder = ?, lead_id = NULL WHERE id = ? AND lead_id = ?",
-                Responder.Mode.EVERYONE.name(), chat, party.id());
+        if (party.isCompanion()) {
+            tx.update("UPDATE social_chats SET responder = ?, lead_id = NULL WHERE id = ? AND lead_id = ?",
+                    Responder.Mode.EVERYONE.name(), chat, party.id());
+        }
     }
 
     /**

@@ -58,7 +58,7 @@ public final class SideNav {
             f.wheel(x, y, w, h, amount -> scroll = Math.max(0, Math.min(scroll - amount * ROW_H, max)));
         }
         int cy = y + PAD_Y - (int) scroll;
-        f.text("§l" + TextClip.fit(s, title, w - (PAD_X + 5) * 2), x + PAD_X + 5, NumenStyle.textTop(cy + 3, 11), pal.text());
+        f.text("§l" + TextClip.fitWithin(s, title, w - (PAD_X + 5) * 2), x + PAD_X + 5, NumenStyle.textTop(cy + 3, 11), pal.text());
         cy += TITLE_H;
         for (int g = 0; g < groups.size(); g++) {
             if (g > 0) {
@@ -82,7 +82,7 @@ public final class SideNav {
         int ink = NumenStyle.mixColor(pal.text2(), pal.text(), Math.max(sel, hv));
         f.icon(item.icon(), x + 5, y + (ROW_H - ICON) / 2f, ICON, ink, 0f);
         int tx = x + 5 + ICON + 5;
-        f.text(TextClip.fit(s, item.label(), x + w - 4 - tx), tx, NumenStyle.textTop(y, ROW_H), ink);
+        f.text(TextClip.fitWithin(s, item.label(), x + w - 4 - tx), tx, NumenStyle.textTop(y, ROW_H), ink);
         f.hit(x, y, w, ROW_H, () -> listener.picked(item.id()));
     }
 }

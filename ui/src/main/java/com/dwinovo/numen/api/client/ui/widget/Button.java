@@ -53,7 +53,7 @@ public final class Button extends Widget {
     @Override
     public void render(IDrawSurface s, NumenTheme.Colors c, int mouseX, int mouseY, long nowMs) {
         boolean hovered = enabled && contains(mouseX, mouseY);
-        long dt = lastMs < 0 ? 1000 : nowMs - lastMs;
+        long dt = lastMs < 0 ? 1000 : Math.max(0L, nowMs - lastMs);
         lastMs = nowMs;
         hoverT = NumenStyle.hoverStep(hoverT, hovered, dt);
         float t = enabled ? hoverT : 0f;
@@ -74,7 +74,7 @@ public final class Button extends Widget {
             s.drawIcon(icon, x + (w - iconSize) / 2, y + (h - iconSize) / 2, iconSize, ink);
         } else {
             // 左右各留 3px 内边距再收口:文字贴边比截断更难看
-            String shown = com.dwinovo.numen.api.client.ui.TextClip.fit(s, label, w - 6);
+            String shown = com.dwinovo.numen.api.client.ui.TextClip.fitWithin(s, label, w - 6);
             s.drawText(shown, x + (w - s.textWidth(shown)) / 2, NumenStyle.textTop(y, h), ink, false);
         }
         if (!enabled) s.popAlpha();

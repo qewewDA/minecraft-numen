@@ -124,4 +124,45 @@ class CompatsTest {
                 Compats.resolve(Api.ANTHROPIC, "custom", "m", "http://x/v1", effortOnly,
                         json("{\"adaptive_thinking\":false,\"temperature\":false}")));
     }
+
+    @ParameterizedTest(name = "spoofed {0}")
+    @CsvSource({
+            "https://notdeepseek.com/v1",
+            "https://evil-openrouter.ai/v1",
+            "https://openrouter.ai.evil.com/v1",
+            "https://moonshot.evil.com/v1",
+            "https://evil-volces.com/v1",
+            "https://notbigmodel.cn/v1",
+            "https://evil-api.z.ai/v1",
+            "https://dashscope.evil.com/v1",
+            "https://evil-siliconflow.cn/v1"})
+    void spoofedHostnamesDoNotMatchVendorDefaults(String url) {
+        ChatCompat c = (ChatCompat) Compats.resolve(Api.CHAT, "custom", "anthropic/claude-opus-4.5",
+                url, ThinkingTable.AUTO_ONLY, null);
+        assertEquals(ThinkingFormat.OPENAI, c.thinkingFormat(), url);
+        assertFalse(c.replayReasoningContent(), url);
+        assertFalse(c.anthropicCacheControl(), url);
+    }
+
+    @Test
+    void legitimateSubdomainsMatchOpenRouterAndDeepSeek() {
+        ChatCompat or = (ChatCompat) Compats.resolve(Api.CHAT, "custom", "anthropic/claude-opus-4.5",
+                "https://api.openrouter.ai/api/v1", ThinkingTable.AUTO_ONLY, null);
+        assertEquals(ThinkingFormat.OPENROUTER, or.thinkingFormat());
+        assertTrue(or.anthropicCacheControl());
+        assertEquals(ThinkingFormat.DEEPSEEK, chat("custom", "https://sub.deepseek.com/v1").thinkingFormat());
+    }
+
+    @Test
+    void nonPrimitiveOverridesFallBackInsteadOfCrashing() {
+        ChatCompat c = (ChatCompat) Compats.resolve(Api.CHAT, "deepseek", "m", "https://api.deepseek.com",
+                ThinkingTable.AUTO_ONLY, json("""
+                        {"thinking_format":null,"max_tokens_field":{},"replay_reasoning_content":[],
+                         "stream_usage":null,"anthropic_cache_control":{}}"""));
+        assertEquals(ThinkingFormat.DEEPSEEK, c.thinkingFormat());
+        assertEquals(MaxTokensField.MAX_TOKENS, c.maxTokensField());
+        assertTrue(c.replayReasoningContent());
+        assertTrue(c.streamUsage());
+        assertFalse(c.anthropicCacheControl());
+    }
 }

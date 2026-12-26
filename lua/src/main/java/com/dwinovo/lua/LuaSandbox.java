@@ -20,6 +20,7 @@ import com.dwinovo.lua.vm.lib.VarArgFunction;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -590,6 +591,8 @@ public final class LuaSandbox {
             return null;
         } catch (LuaError e) {
             return e.getMessage();
+        } catch (StackOverflowError deep) {
+            return chunkName + ": stack overflow while compiling";
         }
     }
 
@@ -658,7 +661,7 @@ public final class LuaSandbox {
         private final CountDownLatch finished = new CountDownLatch(1);
         private volatile boolean interrupted;
         private volatile Outcome outcome;
-        Thread thread;
+        volatile Thread thread;
 
         private long slice;
         private long total;
@@ -684,16 +687,26 @@ public final class LuaSandbox {
         public void run() {
             CURRENT.set(this);
             Allocation.bind(this);
-            Outcome result;
+            Outcome result = null;
             try {
                 result = execute();
+            } catch (Throwable t) {
+                result = new Outcome(Ending.ERROR, line, chunkName + ":" + line + ": "
+                        + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()), null);
             } finally {
+                if (result == null) {
+                    result = new Outcome(Ending.ERROR, line, chunkName + ":" + line + ": script terminated unexpectedly", null);
+                }
+                outcome = result;
                 Allocation.unbind();
                 CURRENT.remove();
+                finished.countDown();
+                try {
+                    done.accept(result);
+                } catch (Throwable ignored) {
+                    // Prevent callback failure from aborting cleanup.
+                }
             }
-            outcome = result;
-            finished.countDown();
-            done.accept(result);
         }
 
         private Outcome execute() {
@@ -704,6 +717,8 @@ public final class LuaSandbox {
                 main = g.load(code, "=" + chunkName);
             } catch (LuaError e) {
                 return new Outcome(Ending.UNREADABLE, lineOf(e.getMessage()), e.getMessage(), null);
+            } catch (StackOverflowError deep) {
+                return new Outcome(Ending.STACK, 0, chunkName + ": stack overflow while compiling", null);
             }
             mainSource = ((LuaClosure) main).p.source;
             g.hook = this;
@@ -722,6 +737,9 @@ public final class LuaSandbox {
                 return new Outcome(Ending.FINISHED, 0, null, returned(returned.arg1()));
             } catch (Stop stop) {
                 return new Outcome(stop.ending, line, chunkName + ":" + line + ": " + stop.getMessage(), null);
+            } catch (StringLib.MatchLimitError e) {
+                Ending ending = e.isInterrupted() || interrupted ? Ending.INTERRUPTED : Ending.INSTRUCTIONS;
+                return new Outcome(ending, line, chunkName + ":" + line + ": " + e.getMessage(), null);
             } catch (LuaError e) {
                 LuaValue thrown = e.getMessageObject();
                 if (thrown != null && thrown.istable()) {
@@ -738,17 +756,34 @@ public final class LuaSandbox {
         /** 一张错误值的表换成 Java 值;里面有换不了的值(函数)的那几项写成它们的 tostring。 */
         private static Map<String, Object> errorValue(LuaValue table) {
             Map<String, Object> out = new LinkedHashMap<>();
-            for (Varargs kv = table.next(LuaValue.NIL); !kv.arg1().isnil(); kv = table.next(kv.arg1())) {
-                out.put(kv.arg1().tojstring(), returned(kv.arg(2)));
+            int[] nodes = {1};
+            IdentityHashMap<Object, Boolean> visiting = new IdentityHashMap<>();
+            visiting.put(table, Boolean.TRUE);
+            try {
+                for (Varargs kv = table.next(LuaValue.NIL); !kv.arg1().isnil(); kv = table.next(kv.arg1())) {
+                    if (++nodes[0] > MAX_VALUE_NODES) {
+                        throw new LuaError("table expansion exceeded node limit (" + MAX_VALUE_NODES + ")");
+                    }
+                    out.put(kv.arg1().tojstring(), returned(kv.arg(2), visiting, 1, nodes));
+                }
+            } finally {
+                visiting.remove(table);
             }
             return out;
         }
 
         /** 脚本 return 的值换成 Java 值;函数这类换不了的,是它的 tostring。 */
         private static Object returned(LuaValue value) {
+            return returned(value, new IdentityHashMap<>(), 0, new int[1]);
+        }
+
+        private static Object returned(LuaValue value, IdentityHashMap<Object, Boolean> visiting, int depth, int[] nodes) {
             try {
-                return toJava(value);
+                return toJava(value, visiting, depth, nodes);
             } catch (LuaError notAValue) {
+                if (nodes[0] > MAX_VALUE_NODES) {
+                    throw notAValue;
+                }
                 return value.tojstring();
             }
         }
@@ -1124,7 +1159,10 @@ public final class LuaSandbox {
         @Override
         public void interrupt() {
             interrupted = true;
-            thread.interrupt();
+            Thread t = thread;
+            if (t != null) {
+                t.interrupt();
+            }
         }
 
         @Override
@@ -1179,8 +1217,15 @@ public final class LuaSandbox {
         standardGlobals().load(code, "=" + chunkName);
     }
 
+    private static final int MAX_VALUE_DEPTH = 64;
+    private static final int MAX_VALUE_NODES = 65_536;
+
     /** Lua 值换成 Java 值。函数、userdata 换不了,抛一个脚本接得住的错误。 */
     public static Object toJava(LuaValue v) {
+        return toJava(v, new IdentityHashMap<>(), 0, new int[1]);
+    }
+
+    private static Object toJava(LuaValue v, IdentityHashMap<Object, Boolean> visiting, int depth, int[] nodes) {
         switch (v.type()) {
             case LuaValue.TNIL:
                 return null;
@@ -1193,26 +1238,39 @@ public final class LuaSandbox {
             case LuaValue.TSTRING:
                 return v.tojstring();
             case LuaValue.TTABLE: {
-                // 只读表里存的东西:类的元表(方法、运算)不算数据
                 LuaTable t = (LuaTable) v;
-                int n = t.rawlen();
-                int keys = 0;
-                for (LuaValue k = t.next(LuaValue.NIL).arg1(); !k.isnil(); k = t.next(k).arg1()) {
-                    keys++;
+                if (depth >= MAX_VALUE_DEPTH) {
+                    throw new LuaError("table nesting too deep (max " + MAX_VALUE_DEPTH + ")");
                 }
-                if (keys == n) {
-                    List<Object> list = new ArrayList<>(n);
-                    for (int i = 1; i <= n; i++) {
-                        list.add(toJava(t.rawget(i)));
+                if (++nodes[0] > MAX_VALUE_NODES) {
+                    throw new LuaError("table expansion exceeded node limit (" + MAX_VALUE_NODES + ")");
+                }
+                if (visiting.put(t, Boolean.TRUE) != null) {
+                    throw new LuaError("cannot convert cyclic table to a host value");
+                }
+                try {
+                    // 只读表里存的东西:类的元表(方法、运算)不算数据
+                    int n = t.rawlen();
+                    int keys = 0;
+                    for (LuaValue k = t.next(LuaValue.NIL).arg1(); !k.isnil(); k = t.next(k).arg1()) {
+                        keys++;
                     }
-                    return list;
+                    if (keys == n) {
+                        List<Object> list = new ArrayList<>(n);
+                        for (int i = 1; i <= n; i++) {
+                            list.add(toJava(t.rawget(i), visiting, depth + 1, nodes));
+                        }
+                        return list;
+                    }
+                    // 键按名字排:表里的先后是散列的先后,每次不一样;排好了写出来、读回来都是同一个样子
+                    Map<String, Object> map = new java.util.TreeMap<>();
+                    for (Varargs kv = t.next(LuaValue.NIL); !kv.arg1().isnil(); kv = t.next(kv.arg1())) {
+                        map.put(kv.arg1().tojstring(), toJava(kv.arg(2), visiting, depth + 1, nodes));
+                    }
+                    return map;
+                } finally {
+                    visiting.remove(t);
                 }
-                // 键按名字排:表里的先后是散列的先后,每次不一样;排好了写出来、读回来都是同一个样子
-                Map<String, Object> map = new java.util.TreeMap<>();
-                for (Varargs kv = t.next(LuaValue.NIL); !kv.arg1().isnil(); kv = t.next(kv.arg1())) {
-                    map.put(kv.arg1().tojstring(), toJava(kv.arg(2)));
-                }
-                return map;
             }
             default:
                 throw new LuaError("a " + v.typename() + " cannot be passed to the host");

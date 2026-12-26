@@ -11,6 +11,7 @@ import com.dwinovo.numen.plugins.minecraft.tools.perception.ScanApi;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * {@code time watch} 的身体活:站着不动,每刻把这一只实体完整的样子({@link ScanApi#full},和 {@code minecraft.entity} 说的是同一份,
@@ -70,7 +71,7 @@ public final class WatchCompanionTask extends AbstractCompanionTask<WatchTaskRec
         } else if (wanted instanceof Number number) {
             return actual instanceof Number has && has.doubleValue() == number.doubleValue();
         } else {
-            return wanted.equals(actual);
+            return Objects.equals(wanted, actual);
         }
     }
 

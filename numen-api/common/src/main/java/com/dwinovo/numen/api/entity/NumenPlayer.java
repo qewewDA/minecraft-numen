@@ -296,6 +296,7 @@ public final class NumenPlayer extends ServerPlayer {
         hurtAttacker = null;
         hurtAmount = 0.0f;
         hurtDistance = 0.0;
+        hurtBearing = null;
         CompanionHurtWatch.Report report =
                 selfHurtWatch.poll(attacker, amount, getHealth(), getMaxHealth(), dealt, now);
         return report == null ? null
@@ -459,8 +460,13 @@ public final class NumenPlayer extends ServerPlayer {
                 hurtAttacker = EntityLabel.shown(attacker);
                 hurtBy = attacker;
                 hurtAmount = amount;
-                hurtDistance = distanceTo(attacker);
-                hurtBearing = CompassUtil.compass(this, attacker);
+                if (attacker.level() == this.level()) {
+                    hurtDistance = distanceTo(attacker);
+                    hurtBearing = CompassUtil.compass(this, attacker);
+                } else {
+                    hurtDistance = 0.0;
+                    hurtBearing = "unknown";
+                }
                 vigil.follow(attacker);
             }
             CompanionEvents.fire(CompanionEvent.HURT,

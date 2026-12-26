@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.LongSupplier;
 
 /**
@@ -38,6 +39,8 @@ final class StreamableHttp implements Stage.Next {
 
     /** 请求体上限:一段程序或一句话远用不到,挡住灌内存的。 */
     static final int MAX_BODY_BYTES = 1 << 20;
+    /** 单批消息上限,挡住超大批次占满执行器。 */
+    static final int MAX_BATCH_SIZE = 64;
     /** 流上这么久没有消息就写一行注释:让中间的代理别掐断它,也及时发现对方走了。 */
     static final long KEEPALIVE_MS = 15_000L;
 
@@ -94,6 +97,11 @@ final class StreamableHttp implements Stage.Next {
             call.refuse(400, bad.error().code(), bad.error().message());
             return;
         }
+        if (messages.size() > MAX_BATCH_SIZE) {
+            call.refuse(400, RpcError.INVALID_REQUEST,
+                    "Invalid Request: batch size " + messages.size() + " exceeds maximum of " + MAX_BATCH_SIZE);
+            return;
+        }
         RpcMessage.Request initialize = messages.stream()
                 .filter(m -> m instanceof RpcMessage.Request r && r.method().equals(McpMethods.INITIALIZE))
                 .map(m -> (RpcMessage.Request) m).findFirst().orElse(null);
@@ -121,7 +129,18 @@ final class StreamableHttp implements Stage.Next {
                 if (message instanceof RpcMessage.Request request) {
                     awaiting.add(request.id());
                 }
-                session.peer.receive(message, reply);
+                try {
+                    session.peer.receive(message, reply);
+                } catch (RejectedExecutionException overloaded) {
+                    if (message instanceof RpcMessage.Request request) {
+                        awaiting.remove(request.id());
+                    }
+                    reply.close();
+                    inFlight.settle();
+                    call.setHeader("Retry-After", "1");
+                    call.refuse(503, -32000, "Service Unavailable: server is busy");
+                    return;
+                }
             }
             if (awaiting.isEmpty()) {
                 inFlight.settle();

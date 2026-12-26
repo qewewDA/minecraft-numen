@@ -8,6 +8,7 @@ import java.util.UUID;
 import com.dwinovo.numen.plugins.minecraft.pathing.plan.Permit;
 import com.dwinovo.numen.plugins.minecraft.pathing.plan.TerrainPolicy.Change;
 import com.dwinovo.numen.api.permission.Actor;
+import com.dwinovo.numen.api.permission.Action;
 import com.dwinovo.numen.api.permission.ConsentItem;
 import com.dwinovo.numen.api.permission.Gate;
 import com.dwinovo.numen.api.permission.Owners;
@@ -61,6 +62,18 @@ class GateTerrainTest {
         View view = new View();
         view.set(CELL, state);
         return new GateTerrain(gate).judge(Change.DIG, CELL, state, view);
+    }
+
+    @Test
+    void askingToHarvestALogDoesNotAuthorizePathfindingToBreakTheSameLog() {
+        View view = new View();
+        BlockState log = Blocks.OAK_LOG.defaultBlockState();
+        view.set(CELL, log);
+        Gate gate = gate(Settings.FACTORY.withName(Verb.BREAK, "minecraft:oak_log"), Map.of());
+        assertInstanceOf(Permit.Deny.class, new GateTerrain(gate, pos -> Action.DigPurpose.CLEAR_PATH)
+                .judge(Change.DIG, CELL, log, view));
+        assertInstanceOf(Permit.Allow.class, new GateTerrain(gate, pos -> Action.DigPurpose.HARVEST)
+                .judge(Change.DIG, CELL, log, view));
     }
 
     @Test

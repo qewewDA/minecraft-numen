@@ -215,4 +215,38 @@ class GoalStateTest {
         assertEquals("5min", GoalPrompts.elapsed(5 * MIN));
         assertEquals("1h22min", GoalPrompts.elapsed(82 * MIN));
     }
+
+    @Test
+    void readVerdictRequiresWordBoundaryAfterPrefix() {
+        assertFalse(GoalPrompts.readVerdict("Metrics show 12/128 iron").met());
+        assertFalse(GoalPrompts.readVerdict("Method unclear").met());
+        assertFalse(GoalPrompts.readVerdict("NOT_MET_YET: still missing").met());
+        assertTrue(GoalPrompts.readVerdict("MET").met());
+        assertEquals("(no reason given)", GoalPrompts.readVerdict("MET").reason());
+        assertTrue(GoalPrompts.readVerdict("MET\t铁锭够了").met());
+        assertEquals("铁锭够了", GoalPrompts.readVerdict("MET\t铁锭够了").reason());
+    }
+
+    @Test
+    void isDirectiveHandlesNullSafely() {
+        assertFalse(GoalPrompts.isDirective(null));
+        assertFalse(GoalPrompts.isDirective("hello"));
+        assertTrue(GoalPrompts.isDirective(GoalPrompts.directive("挖 64 个铁")));
+    }
+
+    @Test
+    void fromJsonRejectsNonNumericPrimitiveFields() {
+        com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+        o.addProperty("objective", "挖铁");
+        o.addProperty("startedAt", "not-a-number");
+        o.addProperty("turnsExecuted", true);
+        o.addProperty("tokensUsed", "123");
+
+        GoalState back = GoalState.fromJson(o);
+        assertNotNull(back);
+        assertEquals("挖铁", back.objective());
+        assertEquals(0L, back.elapsedMs(0L));
+        assertEquals(0, back.turnsExecuted());
+        assertEquals(0L, back.tokensUsed());
+    }
 }

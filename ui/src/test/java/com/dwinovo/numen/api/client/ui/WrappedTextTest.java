@@ -64,4 +64,23 @@ class WrappedTextTest {
         assertEquals(0, t.widthOf(0, 5));
         assertEquals(12, t.indexAtX(0, 30), "量不了就落在行尾");
     }
+
+    @Test
+    void surrogatePairsAreNeverSplitWhenWrappingOrHitTesting() {
+        WrappedText t = WrappedText.of("a🌲b", 18, W);
+        assertEquals(2, t.lineCount());
+        assertEquals("a🌲", t.line(0));
+        assertEquals("b", t.line(1));
+        String line0 = t.line(0);
+        for (int i = 0; i < line0.length(); ) {
+            int cp = line0.codePointAt(i);
+            assertFalse(cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE);
+            i += Character.charCount(cp);
+        }
+        // 点击落在代理对内部宽度处,应返回码点起点(1)或终点(3),绝不落在中间(2)
+        int idxMid = t.indexAtX(0, 10);
+        assertTrue(idxMid == 1 || idxMid == 3, "unexpected mid surrogate index: " + idxMid);
+        assertEquals(1, t.indexAtX(0, 8));
+        assertEquals(3, t.indexAtX(0, 15));
+    }
 }

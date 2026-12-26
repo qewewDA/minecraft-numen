@@ -250,7 +250,26 @@ public final class Rows {
             String id = "msg_" + UUID.randomUUID().toString().replace("-", "");
             JsonObject extras = turn.extras().deepCopy();
             List<JsonObject> blocks = new ArrayList<>();
-            if (turn.hasReasoning()) {
+            boolean wroteThinking = false;
+            JsonElement thinkingBlocksEl = extras.remove(AnthropicProvider.THINKING_BLOCKS_KEY);
+            if (thinkingBlocksEl instanceof JsonArray thinkingBlocks) {
+                for (JsonElement el : thinkingBlocks) {
+                    if (!el.isJsonObject()) continue;
+                    JsonObject src = el.getAsJsonObject();
+                    JsonObject thinking = new JsonObject();
+                    thinking.addProperty("type", "thinking");
+                    thinking.addProperty("thinking", string(src, "thinking"));
+                    JsonElement sig = src.get("signature");
+                    if (sig != null && !sig.isJsonNull()) {
+                        thinking.add("signature", sig.deepCopy());
+                    }
+                    blocks.add(thinking);
+                    wroteThinking = true;
+                }
+            }
+            if (wroteThinking) {
+                extras.remove(AnthropicProvider.SIGNATURE_KEY);
+            } else if (turn.hasReasoning()) {
                 JsonObject thinking = new JsonObject();
                 thinking.addProperty("type", "thinking");
                 thinking.addProperty("thinking", turn.reasoning());
@@ -299,8 +318,8 @@ public final class Rows {
                         row.add("extras", extras);
                     }
                 }
-                if (blocks.get(i).get("type").getAsString().equals("tool_use")) {
-                    tools.put(blocks.get(i).get("id").getAsString(), row.get("uuid").getAsString());
+                if ("tool_use".equals(string(blocks.get(i), "type"))) {
+                    tools.put(string(blocks.get(i), "id"), string(row, "uuid"));
                 }
                 rows.add(row);
             }
@@ -368,7 +387,22 @@ public final class Rows {
     public record Opening(List<JsonObject> rows, String last, List<JsonObject> goal) {}
 
     /** 一个还在的目标:条件、设定的时刻、已经判过几轮(设定算第一轮)、评估员最近的理由。 */
-    public record Goal(String condition, long since, int rounds, String reason) {}
+    public record Goal(String condition, long since, int rounds, String reason, boolean paused, long tokens) {
+        public Goal(String condition, long since, int rounds, String reason) {
+            this(condition, since, rounds, reason, false, 0);
+        }
+    }
+
+    private static long counter(JsonObject status, String key, long fallback) {
+        var field = status.get(key);
+        if (field == null || !field.isJsonPrimitive() || !field.getAsJsonPrimitive().isNumber()) return fallback;
+        try {
+            long n = Long.parseLong(field.getAsString());
+            return n >= 0 ? n : fallback;
+        } catch (NumberFormatException invalid) {
+            return fallback;
+        }
+    }
 
     /** {@link Opening#goal} 读成目标;没有目标是 {@code null}。 */
     public static Goal goal(List<JsonObject> goalRows) {
@@ -377,8 +411,10 @@ public final class Rows {
         }
         JsonObject set = goalRows.get(0).getAsJsonObject("attachment");
         JsonObject last = goalRows.get(goalRows.size() - 1).getAsJsonObject("attachment");
-        return new Goal(string(set, "condition"), millis(goalRows.get(0)), goalRows.size(),
-                last.has("reason") ? string(last, "reason") : null);
+        // A pause/checkpoint is not a turn. Old recordings had one row per round.
+        long turns = counter(last, "rounds", goalRows.size());
+        return new Goal(string(set, "condition"), millis(goalRows.get(0)), (int) Math.min(Integer.MAX_VALUE, turns),
+                last.has("reason") ? string(last, "reason") : null, bool(last, "paused"), counter(last, "tokensUsed", 0));
     }
 
     // ---- 打开会话:找这几处行的标签,与按它们找到的行怎么拼 ----
@@ -624,7 +660,8 @@ public final class Rows {
             }
             return new Item(Role.NEITHER, null, List.of(row));
         }
-        String text = content == null || content.isJsonNull() ? "" : content.getAsString();
+        String text = content == null || content.isJsonNull() ? ""
+                : content.isJsonPrimitive() ? content.getAsString() : content.toString();
         if (bool(row, "isCompactSummary")) {
             return new Item(Role.CONTEXT_ONLY, new ConvoState.Msg.User(text), List.of(row));
         }
@@ -640,7 +677,9 @@ public final class Rows {
         String code = row.has("code") ? string(row, "code") : null;
         List<String> args = new ArrayList<>();
         if (row.get("args") instanceof JsonArray a) {
-            a.forEach(e -> args.add(e.getAsString()));
+            for (JsonElement e : a) {
+                args.add(e == null || e.isJsonNull() ? "" : e.isJsonPrimitive() ? e.getAsString() : e.toString());
+            }
         }
         StringBuilder text = new StringBuilder();
         for (JsonElement block : contentBlocks(row)) {
@@ -664,6 +703,7 @@ public final class Rows {
         if (first.has("origin")) {
             origin = string(first, "origin");
         }
+        List<JsonObject> thinkingBlocks = new ArrayList<>();
         for (JsonObject row : group) {
             for (JsonElement el : contentBlocks(row)) {
                 if (!el.isJsonObject()) {
@@ -673,10 +713,15 @@ public final class Rows {
                 switch (string(block, "type")) {
                     case "text" -> content.append(string(block, "text"));
                     case "thinking" -> {
-                        reasoning.append(string(block, "thinking"));
-                        if (block.has("signature")) {
-                            extras.add(AnthropicProvider.SIGNATURE_KEY, block.get("signature"));
+                        String t = string(block, "thinking");
+                        reasoning.append(t);
+                        JsonObject pair = new JsonObject();
+                        pair.addProperty("type", "thinking");
+                        pair.addProperty("thinking", t);
+                        if (block.has("signature") && !block.get("signature").isJsonNull()) {
+                            pair.add("signature", block.get("signature").deepCopy());
                         }
+                        thinkingBlocks.add(pair);
                     }
                     case "tool_use" -> calls.add(new LlmToolCall(string(block, "id"), string(block, "name"),
                             block.get("input") == null ? "{}" : block.get("input").toString(),
@@ -684,6 +729,16 @@ public final class Rows {
                     default -> { }
                 }
             }
+        }
+        if (thinkingBlocks.size() == 1) {
+            JsonElement sig = thinkingBlocks.get(0).get("signature");
+            if (sig != null && !sig.isJsonNull()) {
+                extras.add(AnthropicProvider.SIGNATURE_KEY, sig);
+            }
+        } else if (thinkingBlocks.size() > 1) {
+            JsonArray arr = new JsonArray();
+            thinkingBlocks.forEach(arr::add);
+            extras.add(AnthropicProvider.THINKING_BLOCKS_KEY, arr);
         }
         return new AssistantTurn(content.toString(), calls, extras, reasoning.toString(), origin);
     }

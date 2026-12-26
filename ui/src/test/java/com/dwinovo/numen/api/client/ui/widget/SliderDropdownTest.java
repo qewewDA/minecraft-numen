@@ -160,4 +160,55 @@ class SliderDropdownTest {
         // 浮层最后画:弹层里的 "a" 出现在 "underneath" 之后。
         assertTrue(s.texts.indexOf("underneath") < s.texts.lastIndexOf("a"));
     }
+
+    @Test
+    void dropdownRejectsRightClickAndClosesOnOutsideScroll() {
+        UiRoot root = new UiRoot();
+        AtomicInteger picked = new AtomicInteger(-1);
+        Dropdown dd = root.add(new Dropdown(List.of("a", "b"), 0, picked::set));
+        dd.setBounds(0, 0, 80, 14);
+        root.mouseClicked(5, 5, 0);
+        WidgetTestSupport.FakeSurface s = new WidgetTestSupport.FakeSurface();
+        root.render(s, WidgetTestSupport.C, -10, -10, 0);
+
+        root.mouseClicked(5, 20, 1);
+        assertEquals(-1, picked.get());
+        assertTrue(!dd.isOpen() && !root.hasOverlay());
+
+        root.mouseClicked(5, 5, 0);
+        root.render(s, WidgetTestSupport.C, -10, -10, 16);
+        assertTrue(root.mouseScrolled(200, 200, -1));
+        assertTrue(!dd.isOpen() && !root.hasOverlay());
+    }
+
+    @Test
+    void sliderGuardsDegenerateRangeZeroWidthNaNAndDisabledDrag() {
+        AtomicReference<Double> changed = new AtomicReference<>(Double.NaN);
+        Slider eq = new Slider(5, 5, 1, Double.NaN, changed::set, String::valueOf);
+        eq.setBounds(0, 0, 0, 10);
+        assertEquals(5.0, eq.value(), 1e-9);
+        eq.render(new WidgetTestSupport.FakeSurface(), WidgetTestSupport.C, 0, 0, 0);
+        eq.mouseClicked(0, 5, 0);
+        assertEquals(5.0, eq.value(), 1e-9);
+
+        Slider s = new Slider(0, 10, 1, 2, changed::set, String::valueOf);
+        s.setBounds(0, 0, 100, 10);
+        s.mouseClicked(20, 5, 0);
+        s.setEnabled(false);
+        assertTrue(!s.mouseDragged(90, 5, 0, 0));
+        assertEquals(2.0, s.value(), 1e-9);
+    }
+
+    @Test
+    void buttonAndDropdownClampNegativeDt() {
+        Button b = new Button("ok", Button.Style.NORMAL, () -> {});
+        b.setBounds(0, 0, 40, 14);
+        WidgetTestSupport.FakeSurface s = new WidgetTestSupport.FakeSurface();
+        b.render(s, WidgetTestSupport.C, 5, 5, 100);
+        b.render(s, WidgetTestSupport.C, 5, 5, 50); // 负 dt 不应抛异常或破坏渲染
+        Dropdown dd = new Dropdown(List.of("a"), 0, i -> {});
+        dd.setBounds(0, 0, 40, 14);
+        dd.render(s, WidgetTestSupport.C, 5, 5, 100);
+        dd.render(s, WidgetTestSupport.C, 5, 5, 50);
+    }
 }

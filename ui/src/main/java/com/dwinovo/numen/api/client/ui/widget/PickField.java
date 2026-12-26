@@ -41,7 +41,7 @@ public final class PickField extends Widget {
 
     @Override
     public void render(IDrawSurface s, NumenTheme.Colors c, int mouseX, int mouseY, long nowMs) {
-        long dt = lastFrameMs < 0 ? 1000 : nowMs - lastFrameMs;
+        long dt = lastFrameMs < 0 ? 1000 : Math.max(0L, nowMs - lastFrameMs);
         lastFrameMs = nowMs;
         hoverT = NumenStyle.hoverStep(hoverT, enabled && contains(mouseX, mouseY), dt);
         if (hoverT > 0.01f) {
@@ -54,12 +54,12 @@ public final class PickField extends Widget {
         s.drawIcon("right", caretX, y + (h - CHEVRON) / 2f, CHEVRON, c.textMuted());
         int right = caretX - 4;
         int left = x + NumenStyle.FIELD_PAD + 1;
-        String subText = TextClip.fit(s, sub, Math.max(0, (right - left) * 2 / 5));
+        String subText = TextClip.fitWithin(s, sub, Math.max(0, (right - left) * 2 / 5));
         int subW = s.textWidth(subText);
         if (subW > 0) s.drawText(subText, right - subW, ty, c.textSecondary(), false);
         int mainRoom = right - left - (subW > 0 ? subW + 8 : 0);
         boolean empty = main.isEmpty();
-        s.drawText(TextClip.fit(s, empty ? placeholder : main, Math.max(0, mainRoom)), left, ty,
+        s.drawText(TextClip.fitWithin(s, empty ? placeholder : main, Math.max(0, mainRoom)), left, ty,
                 enabled && !empty ? c.textPrimary() : c.textMuted(), false);
     }
 

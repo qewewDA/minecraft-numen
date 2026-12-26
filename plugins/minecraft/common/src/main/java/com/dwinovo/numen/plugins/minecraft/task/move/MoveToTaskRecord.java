@@ -2,6 +2,8 @@ package com.dwinovo.numen.plugins.minecraft.task.move;
 
 import com.dwinovo.numen.api.task.Activity;
 import com.dwinovo.numen.plugins.minecraft.nav.Walked;
+import com.dwinovo.numen.plugins.minecraft.nav.Walking;
+import com.dwinovo.numen.plugins.minecraft.pathing.spec.RouteSpec;
 import com.dwinovo.numen.plugins.minecraft.pathing.api.Travel;
 import com.dwinovo.numen.api.sdk.ServerCall;
 import com.dwinovo.numen.api.task.TaskRecord;
@@ -22,11 +24,23 @@ public final class MoveToTaskRecord extends TaskRecord<Walked> {
     /** 坐在船上可以驾船过去;不可以(动手的活替自己走路)就只走路,坐着任何载具都要先下来。 */
     public final boolean sailing;
 
+    /** 这一趟采用的路线规格。只走现成道路的活不能在重搜时放宽。 */
+    final RouteSpec route;
+
     public MoveToTaskRecord(ServerCall source, Arrival arrival, Travel travel) {
+        this(source, arrival, travel, Walking.spec(), true);
+    }
+
+    public static MoveToTaskRecord careful(ServerCall source, Arrival arrival) {
+        return new MoveToTaskRecord(source, arrival, Travel.WALK, Walking.careful(), false);
+    }
+
+    private MoveToTaskRecord(ServerCall source, Arrival arrival, Travel travel, RouteSpec route, boolean sailing) {
         super(source, source.her().level().getGameTime() + BUDGET_TICKS);
         this.arrival = arrival;
         this.travel = travel;
-        this.sailing = true;
+        this.sailing = sailing;
+        this.route = route;
     }
 
     private MoveToTaskRecord(TaskRecord<?> parent, long now, Arrival arrival) {
@@ -34,6 +48,8 @@ public final class MoveToTaskRecord extends TaskRecord<Walked> {
         this.arrival = arrival;
         this.travel = Travel.WALK;
         this.sailing = false;
+        // 走到箱子前还差一点时，自动补给的点击子任务仍须沿用纯步行规格。
+        this.route = "minecraft.supply_item".equals(parent.getToolName()) ? Walking.careful() : Walking.spec();
     }
 
     /** {@code parent} 这件活够不着时替自己走过去的一趟:挂在它名下,只走路。 */

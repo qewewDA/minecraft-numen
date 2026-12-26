@@ -24,6 +24,12 @@ final class Stderr {
     }
 
     private final List<Record> records = new ArrayList<>();
+    /** 已保留记录在 {@link #text()} 中的当前总长度(含条间换行)。 */
+    private int retainedChars;
+    /** 一旦有新条因超过总预算被丢弃,不再往 {@link #records} 里追加对象,也不再跨丢弃条目做连续去重。 */
+    private boolean full;
+    private long droppedCount;
+    private long droppedChars;
 
     /**
      * 记一条。
@@ -38,23 +44,40 @@ final class Stderr {
             return;
         }
         String text = "line " + line + " " + function + ": " + bounded(said).replace("\n", "\n  ");
+        if (full) {
+            droppedCount++;
+            droppedChars += text.length() + 1;
+            return;
+        }
         Record last = records.isEmpty() ? null : records.get(records.size() - 1);
         if (last != null && last.text.equals(text)) {
+            int before = shownLength(last.text, last.times);
             last.times++;
-        } else {
-            records.add(new Record(text));
+            retainedChars += shownLength(last.text, last.times) - before;
+            return;
         }
+        if (retainedChars + text.length() + 1 > ScriptLimits.STDERR_CHARS) {
+            full = true;
+            droppedCount++;
+            droppedChars += text.length() + 1;
+            return;
+        }
+        if (!records.isEmpty()) {
+            retainedChars++;
+        }
+        retainedChars += text.length();
+        records.add(new Record(text));
     }
 
     boolean isEmpty() {
-        return records.isEmpty();
+        return records.isEmpty() && droppedCount == 0;
     }
 
     /** 整栏的文字,一条一行(多行的条占几行);没有记过是空串。超出总预算的条省略,末尾写明。 */
     String text() {
         StringBuilder out = new StringBuilder();
-        int left = 0;
-        int leftChars = 0;
+        long left = 0;
+        long leftChars = 0;
         for (Record r : records) {
             String shown = r.times > 1 ? r.text + " (×" + r.times + ")" : r.text;
             if (left > 0 || out.length() + shown.length() + 1 > ScriptLimits.STDERR_CHARS) {
@@ -67,12 +90,18 @@ final class Stderr {
             }
             out.append(shown);
         }
+        left += droppedCount;
+        leftChars += droppedChars;
         if (left > 0) {
             out.append("\n[").append(left).append(" more stderr entr").append(left == 1 ? "y" : "ies").append(" (")
                     .append(leftChars).append(" characters) left out: stderr keeps the first ")
                     .append(ScriptLimits.STDERR_CHARS).append(" characters]");
         }
         return out.toString();
+    }
+
+    private static int shownLength(String text, int times) {
+        return times > 1 ? text.length() + 4 + Integer.toString(times).length() : text.length();
     }
 
     /** 一条留下 {@link ScriptLimits#STDERR_RECORD_CHARS} 以内:整行地留(第一行总留,放不下就截),其余的字数写出来。 */

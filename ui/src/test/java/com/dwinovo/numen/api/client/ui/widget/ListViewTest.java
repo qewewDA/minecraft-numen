@@ -110,4 +110,15 @@ class ListViewTest {
         rebuilt.scrollBy(lv.scrollY());            // 宿主重建后恢复滚动位的用法
         assertEquals(150, rebuilt.scrollY());
     }
+
+    @Test
+    void scrollbarThumbIsClampedToShortViewport() {
+        ListView<String> lv = list(20, new AtomicInteger());
+        lv.setBounds(0, 0, 100, 5);
+        WidgetTestSupport.FakeSurface s = new WidgetTestSupport.FakeSurface();
+        lv.render(s, WidgetTestSupport.C, -10, -10, 0);
+        assertFalse(s.rects.isEmpty());
+        int[] thumb = s.rects.get(s.rects.size() - 1);
+        assertTrue(thumb[3] <= 5, "拇指高度不得超过列表视口高度");
+    }
 }

@@ -388,4 +388,57 @@ abstract class DatabaseTestBase {
         List<String> bodies = second.read(r -> r.query("SELECT body FROM notes WHERE id = ?", row -> row.getString("body"), 7L)).get();
         assertEquals(List.of("kept"), bodies);
     }
+
+    @Test
+    void afterCommitRejectsNullCallback() throws Exception {
+        Database database = open(notes());
+        Throwable failed = failure(database.write(tx -> {
+            tx.afterCommit(null);
+            return null;
+        }));
+        assertInstanceOf(StoreException.class, failed);
+        assertInstanceOf(NullPointerException.class, failed.getCause());
+    }
+
+    @Test
+    void queryRejectsNullMapperResult() throws Exception {
+        Database database = open(notes());
+        database.write(tx -> tx.update("INSERT INTO notes (id, body) VALUES (?, ?)", 1L, "x")).get();
+        Throwable failed = failure(database.read(r -> r.query("SELECT id FROM notes", row -> null)));
+        assertInstanceOf(StoreException.class, failed);
+        assertInstanceOf(StoreException.class, failed.getCause());
+        assertTrue(failed.getCause().getMessage().contains("null"));
+    }
+
+    @Test
+    void getIntOverflowThrowsStoreException() throws Exception {
+        Database database = open(schema("ints", Step.sql("CREATE TABLE nums (id BIGINT PRIMARY KEY, n BIGINT)")));
+        database.write(tx -> {
+            tx.update("INSERT INTO nums (id, n) VALUES (?, ?)", 1L, (long) Integer.MAX_VALUE + 1L);
+            tx.update("INSERT INTO nums (id, n) VALUES (?, ?)", 2L, (long) Integer.MIN_VALUE - 1L);
+            return null;
+        }).get();
+
+        Throwable high = failure(database.read(r -> r.queryOne("SELECT n FROM nums WHERE id = 1", row -> row.getInt("n"))));
+        assertInstanceOf(StoreException.class, high);
+        assertInstanceOf(StoreException.class, high.getCause());
+        assertInstanceOf(ArithmeticException.class, high.getCause().getCause());
+
+        Throwable low = failure(database.read(r -> r.queryOne("SELECT n FROM nums WHERE id = 2", row -> row.getInt("n"))));
+        assertInstanceOf(StoreException.class, low);
+        assertInstanceOf(StoreException.class, low.getCause());
+        assertInstanceOf(ArithmeticException.class, low.getCause().getCause());
+    }
+
+    @Test
+    void dropColumnChecksOnlyTheTargetTable() throws Exception {
+        Database database = open(
+                notes(),
+                schema("other",
+                        Step.sql("CREATE TABLE other (id BIGINT PRIMARY KEY, tag VARCHAR(255))"),
+                        tx -> tx.update("INSERT INTO other (id, tag) VALUES (?, ?)", 1L, "keep"),
+                        tx -> tx.dropColumn("notes", "tag")));
+        List<String> tags = database.read(r -> r.query("SELECT tag FROM other", row -> row.getString("tag"))).get();
+        assertEquals(List.of("keep"), tags);
+    }
 }

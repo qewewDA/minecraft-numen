@@ -62,6 +62,7 @@ public final class LocateBiomeCompanionTask extends AbstractCompanionTask<Locate
     private static final int Y_STEP_BLOCKS = 64;
 
     private Predicate<Holder<Biome>> match;
+    private ResourceKey<net.minecraft.world.level.Level> startDimension;
     private BiomeSource biomeSource;
     private Climate.Sampler sampler;
     private int[] yBlocks;          // probe heights, ordered outward from entity Y
@@ -78,6 +79,7 @@ public final class LocateBiomeCompanionTask extends AbstractCompanionTask<Locate
     @Override
     protected void onStart() {
         match = null;
+        startDimension = null;
         best = null;
         ring = 0;
         perimIdx = 0;
@@ -87,6 +89,7 @@ public final class LocateBiomeCompanionTask extends AbstractCompanionTask<Locate
             fail("not on a server level", FailureType.UNKNOWN);
             return;
         }
+        startDimension = sl.dimension();
         match = resolveBiomePredicate(sl, r.biome.trim());
         if (match == null) {
             fail(failReason, FailureType.UNKNOWN);   // failReason set by resolveBiomePredicate
@@ -94,10 +97,16 @@ public final class LocateBiomeCompanionTask extends AbstractCompanionTask<Locate
         }
         biomeSource = sl.getChunkSource().getGenerator().getBiomeSource();
         sampler = sl.getChunkSource().randomState().sampler();
-        yBlocks = Mth.outFromOrigin(player.getBlockY(),
-                sl.getMinBuildHeight() + 1, sl.getMaxBuildHeight(), Y_STEP_BLOCKS).toArray();
+        yBlocks = probeHeights(player.getBlockY(), sl.getMinBuildHeight(), sl.getMaxBuildHeight());
         centerX = player.getBlockX();
         centerZ = player.getBlockZ();
+    }
+
+    /** Vertical probe heights clamped to the dimension's build range so void/high-Y positions never throw. */
+    public static int[] probeHeights(int y, int minBuildHeight, int maxBuildHeight) {
+        int minY = minBuildHeight + 1;
+        int clampedY = Mth.clamp(y, minY, maxBuildHeight);
+        return Mth.outFromOrigin(clampedY, minY, maxBuildHeight, Y_STEP_BLOCKS).toArray();
     }
 
     /** @return a holder predicate, or null on bad input (failReason set). */
@@ -155,6 +164,10 @@ public final class LocateBiomeCompanionTask extends AbstractCompanionTask<Locate
     protected TaskState onTick() {
         if (!(player.level() instanceof ServerLevel sl)) {
             fail("not on a server level", FailureType.UNKNOWN);
+            return TaskState.FAILED;
+        }
+        if (startDimension != null && sl.dimension() != startDimension) {
+            fail("dimension changed during biome search", FailureType.UNKNOWN);
             return TaskState.FAILED;
         }
         try (SearchBudget.Slice slice = SearchBudget.slice(sl.getServer())) {

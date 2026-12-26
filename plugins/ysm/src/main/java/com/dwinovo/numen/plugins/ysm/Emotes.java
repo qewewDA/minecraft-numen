@@ -50,16 +50,22 @@ final class Emotes {
         playing.remove(body.getUUID());
     }
 
-    /** 每刻:有动作在放的同伴动了就停。 */
+    /** 每刻:有动作在放的同伴动了就停,离开世界的顺手清掉。 */
     void tick(MinecraftServer server) {
         if (playing.isEmpty()) return;
+        Set<UUID> online = new HashSet<>();
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            if (p instanceof NumenPlayer body && playing.contains(body.getUUID())
-                    && moved(body.controls(), body.isShiftKeyDown())) {
-                playing.remove(body.getUUID());
+            if (!(p instanceof NumenPlayer body)) continue;
+            UUID id = body.getUUID();
+            if (!playing.contains(id)) continue;
+            if (moved(body.controls(), body.isShiftKeyDown())) {
+                playing.remove(id);
                 ysm.stopAnimation(server, body);
+            } else {
+                online.add(id);
             }
         }
+        playing.retainAll(online);
     }
 
     /** 这一刻她算不算在动:和 YSM 客户端判"本地玩家动了没有"同一组键。 */

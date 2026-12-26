@@ -51,6 +51,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class InvApi {
 
     private static final int DROP_MAX_COUNT = 999;
+    private static final int CRAFT_MAX_COUNT = 4096;
 
     private InvApi() {}
 
@@ -142,13 +143,30 @@ public final class InvApi {
     @Note("Read-only, answered by your owner's client, which holds the language files: it waits for them, fails with "
             + "timeout when they do not answer in time (the same call is safe to repeat), and cannot be answered when "
             + "your owner is offline. Nothing in the world or in any other mod's screens is touched.")
-    @Note("Matches the name in your owner's language, else the id, case ignored: whole name first, then names that start "
+    @Note("Matches names and ids, ignoring case. Exact id first, then the whole name, then names that start "
             + "with it, then names that contain it, then ids. Up to " + ItemNames.MAX_MATCHES + " come back, omitted says "
             + "how many more matched; a longer name narrows it. Use the item ids it returns with the other functions "
             + "that take an item.")
-    @SeeAlso({"minecraft.recipes", "minecraft.item_info"})
+    @SeeAlso({"minecraft.recipes", "minecraft.item_info", "minecraft.search_items"})
     public static ItemNames.Matches lookupItem(ClientCall call, Lookup args) {
         return ItemNames.find(args.name());
+    }
+
+    /** 按一组名字搜物品，按词分组。 */
+    public record Search(@Doc("One to " + ItemNames.MAX_KEYWORDS + " names or parts of ids.") @Rest List<String> keywords,
+                         @Doc("Only items in this mod namespace.") @Omitted("search all mods") Optional<String> namespace,
+                         @Doc("Items per keyword, 1 to " + ItemNames.MAX_PER_KEYWORD + ".")
+                         @Omitted("12 per keyword") Optional<Integer> limit) {}
+
+    @Fn("Search several item ids or localised names at once, optionally in one mod.")
+    @Example("local groups = minecraft.search_items({\"iron ingot\", \"铁锭\"}, {namespace = \"minecraft\", limit = 5})\n"
+            + "for _, g in ipairs(groups) do print(g.keyword, g.resolved, #g.items) end")
+    @Note("Read-only on your owner's client, like minecraft.lookup_item. Case is ignored, spaces, hyphens and "
+            + "underscores match each other. One group per keyword, in order. Use resolved when present, otherwise "
+            + "choose from items by id and name. A short list can still have omitted matches.")
+    @SeeAlso({"minecraft.lookup_item", "minecraft.recipes"})
+    public static List<ItemNames.ItemGroup> searchItems(ClientCall call, Search args) {
+        return ItemNames.search(args.keywords(), args.namespace().orElse(""), args.limit().orElse(12));
     }
 
     @Fn("Every crafting recipe you can craft right now from what you carry.")
@@ -166,7 +184,9 @@ public final class InvApi {
                         @Doc("How many of the item you want (1-4096).") @Omitted("one craft")
                         Optional<Integer> count,
                         @Doc("A crafting table's cell: craft there, in its 3x3 grid.")
-                        @Omitted("craft in your own 2x2 grid") Optional<BlockPos> at) {}
+                        @Omitted("craft in your own 2x2 grid") Optional<BlockPos> at,
+                        @Doc("For one standard item, require this exact sorted comma-separated list of plain item ids, one per cell.")
+                        @Omitted("use any matching ingredients") Optional<String> bill) {}
 
     @Fn("Craft once: lay one recipe into a crafting grid and take the result. The grid is your own 2x2, or a "
             + "crafting table's 3x3 when you say which table with at.")
@@ -183,16 +203,22 @@ public final class InvApi {
             + "table minecraft.smithing_forge.")
     @SeeAlso({"minecraft.recipes", "minecraft.craftable"})
     public static Pending<CraftOps.Crafted> craft(ServerCall call, Craft args) {
-        int want = Math.max(1, args.count().orElse(1));
+        int want = Mth.clamp(args.count().orElse(1), 1, CRAFT_MAX_COUNT);
+        String bill=args.bill().orElse(null);
         if (args.at().isEmpty()) {
-            return Pending.of(CraftOps.craft(args.recipe(), want, call.her(), call.her().inventoryMenu));
+            return Pending.of(CraftOps.craft(args.recipe(), want, call.her(), call.her().inventoryMenu,bill));
         }
         // 配方在不在、料够不够,走到工作台之前就判:缺料的那几样在错误的数据里
         CraftOps.ready(args.recipe(), call.her());
         AtomicReference<CraftOps.Crafted> crafted = new AtomicReference<>();
         // 不挑界面的类:背着合成格的界面都认(模组的工作台),认不认得由合成那一步看格子
-        return Stations.at(call, args.at().get(), null, "crafting table", List.of(new Deed((menu, her) -> {
-            crafted.set(CraftOps.craft(args.recipe(), want, her, menu));
+        return Stations.at(call, args.at().get(), bill==null?null:net.minecraft.world.inventory.CraftingMenu.class,
+                "crafting table", List.of(new Deed((menu, her) -> {
+            if (bill!=null && (!her.level().hasChunkAt(args.at().get())
+                    || !her.level().getBlockState(args.at().get()).is(net.minecraft.world.level.block.Blocks.CRAFTING_TABLE)))
+                throw new com.dwinovo.numen.script.ApiError(com.dwinovo.numen.script.ErrorKind.FAILED,
+                        "The approved table changed.",null);
+            crafted.set(CraftOps.craft(args.recipe(), want, her, menu,bill));
             return "crafted " + crafted.get().crafted() + " with " + args.recipe();
         })), crafted::get);
     }

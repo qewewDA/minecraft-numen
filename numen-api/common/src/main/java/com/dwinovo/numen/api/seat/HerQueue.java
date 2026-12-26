@@ -1,5 +1,6 @@
 package com.dwinovo.numen.api.seat;
 
+import com.dwinovo.numen.api.Constants;
 import com.dwinovo.numen.api.agent.inbox.EventQueue;
 import com.dwinovo.numen.api.agent.inbox.EventTypes;
 import com.dwinovo.numen.api.agent.llm.PictureRef;
@@ -35,6 +36,11 @@ final class HerQueue {
      */
     record Pushed(List<SeatEvent> stored, List<Long> evicted) {}
 
+    /**
+     * 读队列快照的结果。{@code hadDamagedRows} 为真表示表里至少有一行无法解析并已跳过。
+     */
+    record Snapshot(List<SeatEvent> events, boolean hadDamagedRows) {}
+
     private HerQueue() {}
 
     /**
@@ -55,11 +61,21 @@ final class HerQueue {
 
     private static void trim(Tx tx, UUID companion, SeatEvent last, List<SeatEvent> stored, List<Long> evicted) {
         String who = companion.toString();
-        List<SeatEvent> all = snapshot(tx, companion);
+        List<SeatEvent> all = new ArrayList<>();
+        int dropped = 0;
+        for (QueueBook.Entry row : QueueBook.all(tx, who)) {
+            try {
+                all.add(SeatEvent.fromBody(companion, row.seq(), JsonParser.parseString(row.body()).getAsJsonObject()));
+            } catch (RuntimeException badRow) {
+                Constants.LOG.warn("[numen-seat] evicting damaged queue row for {} (seq={}, type={}): {}",
+                        companion, row.seq(), row.type(), badRow.getClass().getSimpleName());
+                evicted.add(row.seq());
+                dropped++;
+            }
+        }
         SeatEvent note = all.stream().filter(e -> EventTypes.DROPPED.equals(e.type())).findFirst().orElse(null);
         List<SeatEvent> others = new ArrayList<>(all);
         others.remove(note);
-        int dropped = 0;
         // 记着丢了几条的那一条也占一个位置:丢到只剩上限减一条,再放它
         while (others.size() > EventQueue.DEFAULT_CAP - 1) {
             SeatEvent gone = others.remove(EventQueue.evictee(others.stream().map(SeatEvent::entry).toList()));
@@ -80,11 +96,30 @@ final class HerQueue {
         stored.add(fresh.withSeq(seq));
     }
 
-    /** 她队列里的全部事件,按编号。 */
+    /** 同伴队列发出过的最后一个编号;从未发过是 0。 */
+    static long lastSeq(Reads reads, UUID companion) {
+        return QueueBook.lastSeq(reads, companion.toString());
+    }
+
+    /** 读取她队列里的全部可解析事件,并标记是否跳过了损坏的行。 */
+    static Snapshot readSnapshot(Reads reads, UUID companion) {
+        List<SeatEvent> events = new ArrayList<>();
+        boolean damaged = false;
+        for (QueueBook.Entry row : QueueBook.all(reads, companion.toString())) {
+            try {
+                events.add(SeatEvent.fromBody(companion, row.seq(), JsonParser.parseString(row.body()).getAsJsonObject()));
+            } catch (RuntimeException badRow) {
+                damaged = true;
+                Constants.LOG.warn("[numen-seat] skipped damaged queue row for {} (seq={}, type={}): {}",
+                        companion, row.seq(), row.type(), badRow.getClass().getSimpleName());
+            }
+        }
+        return new Snapshot(List.copyOf(events), damaged);
+    }
+
+    /** 她队列里的全部事件,按编号(损坏的行跳过)。 */
     static List<SeatEvent> snapshot(Reads reads, UUID companion) {
-        return QueueBook.all(reads, companion.toString()).stream()
-                .map(row -> SeatEvent.fromBody(companion, row.seq(), JsonParser.parseString(row.body()).getAsJsonObject()))
-                .toList();
+        return readSnapshot(reads, companion).events();
     }
 
     /** 队列里还没处理的条目带着的图的编号:这些图她还要用,不能删。 */

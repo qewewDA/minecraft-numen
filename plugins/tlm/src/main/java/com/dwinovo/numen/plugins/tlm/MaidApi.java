@@ -259,7 +259,7 @@ public final class MaidApi {
                     + "shows her settings now",
                     Call.of("tlm.maid", args.maid().label()));
         }
-        args.soundFrequency().filter(v -> v < 0 || v > 1).ifPresent(v -> {
+        args.soundFrequency().filter(v -> !(v >= 0 && v <= 1)).ifPresent(v -> {
             throw new ApiError(ErrorKind.BAD_ARGUMENT, "sound_frequency is 0 to 1, not " + v, null);
         });
         return call.use(maid(call, args.maid()), GUI, still -> {
@@ -346,10 +346,14 @@ public final class MaidApi {
                     + "her list now", Call.of("tlm.maid_targets", args.maid().label()));
         }
         Entity maid = maid(call, args.maid());
-        Map<String, Stance> wanted = new java.util.TreeMap<>(Maids.aims(maid).stances());
-        args.set().ifPresent(set -> set.forEach((type, stance) -> wanted.put(Maids.entityType(type), stance)));
-        args.remove().ifPresent(types -> types.forEach(type -> wanted.remove(Maids.entityType(type))));
+        Map<String, Stance> toSet = new java.util.TreeMap<>();
+        args.set().ifPresent(set -> set.forEach((type, stance) -> toSet.put(Maids.entityType(type), stance)));
+        List<String> toRemove = new ArrayList<>();
+        args.remove().ifPresent(types -> types.forEach(type -> toRemove.add(Maids.entityType(type))));
         return call.use(maid, GUI, still -> {
+            Map<String, Stance> wanted = new java.util.TreeMap<>(Maids.aims(still).stances());
+            wanted.putAll(toSet);
+            toRemove.forEach(wanted::remove);
             Maids.aim(call.her(), still, wanted);
             Aims read = Maids.aims(still);
             if (!read.stances().equals(wanted)) {

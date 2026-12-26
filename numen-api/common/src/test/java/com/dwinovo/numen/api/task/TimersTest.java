@@ -36,6 +36,13 @@ class TimersTest {
     /** 记下到点的事怎么办的:谁的座位上有人坐、谁的身体在世界里、谁的提醒还得等。 */
     private static final class Recorder implements Timers.Hands {
         final Set<UUID> seated = new HashSet<>();
+        final Set<UUID> idle = new HashSet<>();
+
+        @Override
+        public boolean idle(UUID companion) {
+            return idle.contains(companion);
+        }
+
         /** 身体在世界里的才发得出提醒;不在的留着等(或已被遣散,见 {@link #gone})。 */
         final Set<UUID> inWorld = new HashSet<>();
         final List<String> reminded = new ArrayList<>();
@@ -58,6 +65,29 @@ class TimersTest {
         @Override
         public void say(UUID companion, Schedule schedule) {
             said.add(schedule);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void idleScheduleSkipsBusyIntervalsWithoutDelayingOtherMessages(Engine engine, @TempDir Path dir) throws Exception {
+        try (TimersFixture fixture = new TimersFixture(engine, dir)) {
+            Timers timers = fixture.timers();
+            Recorder hands = new Recorder();
+            hands.seated.add(SHE);
+            Schedule chores = timers.putSchedule(SHE, null, "[idle] 照料指定小麦田", HOUR, 0);
+            Schedule regular = timers.putSchedule(SHE, null, "报时", HOUR, 0);
+            timers.sweep(HOUR, hands);
+            assertEquals(List.of(regular.words()), hands.said.stream().map(Schedule::words).toList());
+            hands.idle.add(SHE);
+            timers.sweep(HOUR + 20, hands);
+            assertEquals(1, hands.said.size());
+            timers.deleteSchedule(SHE, regular.id());
+            timers.sweep(2 * HOUR, hands);
+            assertEquals(chores.words(), hands.said.get(1).words());
+            timers.deleteSchedule(SHE, chores.id());
+            timers.sweep(3 * HOUR, hands);
+            assertEquals(2, hands.said.size());
         }
     }
 

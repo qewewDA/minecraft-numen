@@ -141,7 +141,9 @@ public final class ProviderLibrary {
                 o.has("reserve_tokens") && o.get("reserve_tokens").isJsonPrimitive()
                         ? o.get("reserve_tokens").getAsInt() : 0,
                 o.has("keep_recent_tokens") && o.get("keep_recent_tokens").isJsonPrimitive()
-                        ? o.get("keep_recent_tokens").getAsInt() : 0);
+                        ? o.get("keep_recent_tokens").getAsInt() : 0,
+                o.has("token_saver") && o.get("token_saver").isJsonPrimitive()
+                        ? o.get("token_saver").getAsInt() : ConnectionProfile.DEFAULT_TOKEN_SAVER);
     }
 
     /** {@link #profileFromJson} 的逆。 */
@@ -153,6 +155,7 @@ public final class ProviderLibrary {
         if (nb(p.baseUrl())) o.addProperty("base_url", p.baseUrl());
         if (nb(p.proxy())) o.addProperty("proxy", p.proxy());
         if (p.thinking() != ThinkingLevel.AUTO) o.addProperty("thinking", p.thinking().id());
+        if (p.tokenSaver() != ConnectionProfile.DEFAULT_TOKEN_SAVER) o.addProperty("token_saver", p.tokenSaver());
         if (p.ctx() > 0) o.addProperty("ctx", p.ctx());
         if (p.temperature() != null) o.addProperty("temperature", p.temperature());
         if (p.maxTokens() > 0) o.addProperty("max_tokens", p.maxTokens());

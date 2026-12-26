@@ -47,8 +47,9 @@ import java.util.function.Function;
  */
 public final class NumenNetwork {
 
-    /** 一种包的解码器、处理器,以及处理器在哪个线程上跑(下行恒为客户端主线程)。 */
-    private record Route<H>(Function<FriendlyByteBuf, NumenPayload> decoder, H handler, Execution execution) {}
+    /** 一种包的解码器、处理器、运行线程(下行恒为客户端主线程),以及是否允许分片传输。 */
+    private record Route<H>(Function<FriendlyByteBuf, NumenPayload> decoder, H handler, Execution execution,
+                            boolean fragmentable) {}
 
     /** 每种下行包按它的通道 id 登记的路径;表里的解码器只拿去解登记时那一种包。 */
     private static final Map<ResourceLocation, Route<Consumer<NumenPayload>>> TO_CLIENT = new HashMap<>();
@@ -115,14 +116,34 @@ public final class NumenNetwork {
      * 它所在的整条消息作废。
      */
     public static void fragmentFromClient(FragmentPayload fragment, ServerPlayer from) {
-        Fragments.Inbox inbox = FROM_CLIENTS.computeIfAbsent(from.getUUID(), id -> new Fragments.Inbox(Wire.TO_SERVER));
-        if (!UPLINK.admit(from.getUUID(), fragment.chunk().length)) {
+        if (from.connection == null || from.hasDisconnected()) {
+            return;
+        }
+        UUID playerId = from.getUUID();
+        if (fragment.index() == 0 && fragment.inner().isPresent()
+                && !isFragmentableRoute(Wire.TO_SERVER, fragment.inner().get())) {
+            Constants.LOG.warn("[numen-net] dropped a fragmented {}: not a payload that goes as fragments",
+                    fragment.inner().get());
+            return;
+        }
+        Fragments.Inbox inbox = FROM_CLIENTS.get(playerId);
+        if (inbox == null) {
+            if (fragment.index() != 0) {
+                return;
+            }
+            inbox = FROM_CLIENTS.computeIfAbsent(playerId, id -> new Fragments.Inbox(Wire.TO_SERVER));
+        }
+        if (!UPLINK.admit(playerId, fragment.chunk().length)) {
             Constants.LOG.warn("[numen-net] dropped a fragment of a message from {}: over the uplink budget",
-                    from.getUUID());
+                    playerId);
             inbox.clear();
             return;
         }
         NumenPayload whole = assembled(inbox, fragment);
+        if (from.hasDisconnected()) {
+            disconnected(playerId);
+            return;
+        }
         if (whole == null) {
             return;
         }
@@ -147,6 +168,13 @@ public final class NumenNetwork {
      * 可分片的包,拒收并丢弃,日志里写明——对端不是正当的 Numen,没有谁可答复。
      */
     public static NumenPayload assembled(Fragments.Inbox inbox, FragmentPayload fragment) {
+        if (fragment.index() == 0 && fragment.inner().isPresent()) {
+            ResourceLocation kind = fragment.inner().get();
+            if (!isFragmentableRoute(inbox.direction(), kind)) {
+                Constants.LOG.warn("[numen-net] dropped a fragmented {}: not a payload that goes as fragments", kind);
+                return null;
+            }
+        }
         Fragments.Outcome outcome = inbox.accept(fragment);
         if (outcome instanceof Fragments.Rejected rejected) {
             Constants.LOG.warn("[numen-net] dropped a fragmented message: {}", rejected.why());
@@ -155,14 +183,42 @@ public final class NumenNetwork {
         if (!(outcome instanceof Fragments.Complete whole)) {
             return null;   // 还没收齐
         }
-        Route<?> route = inbox.direction() == Wire.TO_SERVER ? TO_SERVER.get(whole.kind()) : TO_CLIENT.get(whole.kind());
-        NumenPayload payload = route == null ? null : Fragments.decode(route.decoder(), whole.bytes());
+        Route<?> route = routeTable(inbox.direction()).get(whole.kind());
+        if (route == null || !route.fragmentable()) {
+            Constants.LOG.warn("[numen-net] dropped a fragmented {}: not a payload that goes as fragments",
+                    whole.kind());
+            return null;
+        }
+        NumenPayload payload = Fragments.decode(route.decoder(), whole.bytes());
         if (!(payload instanceof Wire.Fragmentable)) {
             Constants.LOG.warn("[numen-net] dropped a fragmented {}: not a payload that goes as fragments",
                     whole.kind());
             return null;
         }
         return payload;
+    }
+
+    private static Map<ResourceLocation, ? extends Route<?>> routeTable(Wire direction) {
+        return direction == Wire.TO_SERVER ? TO_SERVER : TO_CLIENT;
+    }
+
+    private static boolean isFragmentableRoute(Wire direction, ResourceLocation kind) {
+        Route<?> route = routeTable(direction).get(kind);
+        return route != null && route.fragmentable();
+    }
+
+    static <T extends NumenPayload> void registerRouteForTest(Wire direction, ResourceLocation id,
+                                                              Function<FriendlyByteBuf, T> decoder,
+                                                              boolean fragmentable) {
+        if (direction == Wire.TO_SERVER) {
+            TO_SERVER.put(id, new Route<>(erased(decoder), (p, player) -> { }, Execution.MAIN, fragmentable));
+        } else {
+            TO_CLIENT.put(id, new Route<>(erased(decoder), p -> { }, Execution.MAIN, fragmentable));
+        }
+    }
+
+    static void clearRouteForTest(Wire direction, ResourceLocation id) {
+        routeTable(direction).remove(id);
     }
 
     /** 这位玩家断线了:他连接上没收完的残片丢掉。 */
@@ -188,18 +244,34 @@ public final class NumenNetwork {
 
     private static <T extends NumenPayload> void toClient(ResourceLocation id, Function<FriendlyByteBuf, T> decoder,
                                                           Consumer<T> handler) {
-        TO_CLIENT.put(id, new Route<>(erased(decoder), erased(handler), Execution.MAIN));
+        toClient(id, decoder, handler, false);
+    }
+
+    private static <T extends NumenPayload> void toClient(ResourceLocation id, Function<FriendlyByteBuf, T> decoder,
+                                                          Consumer<T> handler, boolean fragmentable) {
+        TO_CLIENT.put(id, new Route<>(erased(decoder), erased(handler), Execution.MAIN, fragmentable));
         Services.network().registerServerToClient(id, decoder, handler);
     }
 
     private static <T extends NumenPayload> void toServer(ResourceLocation id, Function<FriendlyByteBuf, T> decoder,
                                                           BiConsumer<T, ServerPlayer> handler) {
-        toServer(id, decoder, handler, Execution.MAIN);
+        toServer(id, decoder, handler, Execution.MAIN, false);
+    }
+
+    private static <T extends NumenPayload> void toServer(ResourceLocation id, Function<FriendlyByteBuf, T> decoder,
+                                                          BiConsumer<T, ServerPlayer> handler, boolean fragmentable) {
+        toServer(id, decoder, handler, Execution.MAIN, fragmentable);
     }
 
     private static <T extends NumenPayload> void toServer(ResourceLocation id, Function<FriendlyByteBuf, T> decoder,
                                                           BiConsumer<T, ServerPlayer> handler, Execution execution) {
-        TO_SERVER.put(id, new Route<>(erased(decoder), erased(handler), execution));
+        toServer(id, decoder, handler, execution, false);
+    }
+
+    private static <T extends NumenPayload> void toServer(ResourceLocation id, Function<FriendlyByteBuf, T> decoder,
+                                                          BiConsumer<T, ServerPlayer> handler, Execution execution,
+                                                          boolean fragmentable) {
+        TO_SERVER.put(id, new Route<>(erased(decoder), erased(handler), execution, fragmentable));
         Services.network().registerClientToServer(id, decoder, handler, execution);
     }
 
@@ -229,21 +301,21 @@ public final class NumenNetwork {
                 com.dwinovo.numen.api.network.payload.HelloAckPayload::handle);
         toServer(com.dwinovo.numen.api.network.payload.LibraryRequestPayload.ID,
                 com.dwinovo.numen.api.network.payload.LibraryRequestPayload::read,
-                com.dwinovo.numen.api.network.payload.LibraryRequestPayload::handle);
+                com.dwinovo.numen.api.network.payload.LibraryRequestPayload::handle, true);
         toClient(com.dwinovo.numen.api.network.payload.LibraryPayload.ID,
                 com.dwinovo.numen.api.network.payload.LibraryPayload::read,
-                com.dwinovo.numen.api.network.payload.LibraryPayload::handle);
+                com.dwinovo.numen.api.network.payload.LibraryPayload::handle, true);
 
         // 座位:主人客户端上的大脑与服务端上的身体之间唯一的通道,JSON-RPC 装在这一种包里,两个方向各一个种类(见 seat 包)。
         // 上行在网络线程上处理:解码在那里做,请求交给座位自己的处理线程,不等服务器刻。
         toServer(
                 com.dwinovo.numen.api.network.payload.SeatPayload.TO_SERVER,
                 com.dwinovo.numen.api.network.payload.SeatPayload.decoderOf(Wire.TO_SERVER),
-                com.dwinovo.numen.api.seat.ServerSeats::received, Execution.NETWORK);
+                com.dwinovo.numen.api.seat.ServerSeats::received, Execution.NETWORK, true);
         toClient(
                 com.dwinovo.numen.api.network.payload.SeatPayload.TO_CLIENT,
                 com.dwinovo.numen.api.network.payload.SeatPayload.decoderOf(Wire.TO_CLIENT),
-                com.dwinovo.numen.api.network.payload.SeatPayload::handle);
+                com.dwinovo.numen.api.network.payload.SeatPayload::handle, true);
 
         // S→C: 同伴在等主人点头的那条征询(或撤回)——答复框与轮廓只照它画(见 ConsentDesk)。
         toClient(
@@ -308,7 +380,7 @@ public final class NumenNetwork {
         toServer(
                 com.dwinovo.numen.api.network.payload.SummonRequestPayload.ID,
                 com.dwinovo.numen.api.network.payload.SummonRequestPayload::read,
-                com.dwinovo.numen.api.network.payload.SummonRequestPayload::handle);
+                com.dwinovo.numen.api.network.payload.SummonRequestPayload::handle, true);
 
         // C→S: the profile page's delete → confirm asks to permanently delete a companion (drops its inventory, armor and accessories first).
         toServer(

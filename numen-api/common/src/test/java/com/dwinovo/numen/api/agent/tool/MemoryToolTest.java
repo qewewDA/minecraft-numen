@@ -126,7 +126,34 @@ class MemoryToolTest {
         assertTrue(index.startsWith("<memory") && index.contains("main base -340,68,120"), index);
     }
 
-    /** 札记只有三种:写别的当场拒,什么都不落盘。 */
+    @Test
+    void filteredRecallFindsProjectsAndHabitsWithoutReturningBodiesOrChangingNotes() {
+        try {
+            for (String type : java.util.List.of("project", "habit", "event")) {
+                assertTrue(call("""
+                        {"command":"remember","name":"spring-%s","type":"%s","description":"河畔工坊","content":"private detail"}
+                        """.formatted(type, type)).get("success").getAsBoolean());
+            }
+            int before = notes.revision();
+            String found = call("""
+                    {"command":"recall","type":"project","query":"工坊"}
+                    """).get("message").getAsString();
+            assertTrue(found.contains("spring-project"));
+            assertFalse(found.contains("spring-habit"));
+            assertFalse(found.contains("private detail"));
+            assertTrue(call("""
+                    {"command":"recall","query":"SPRING-HABIT"}
+                    """).get("message").getAsString().contains("spring-habit"));
+            assertFalse(call("""
+                    {"command":"recall","type":"unknown"}
+                    """).get("success").getAsBoolean());
+            assertEquals(before, notes.revision());
+        } finally {
+            for (String type : java.util.List.of("project", "habit", "event")) notes.forget("spring-" + type);
+        }
+    }
+
+    /** 写入未知种类时当场拒绝，什么都不落盘。 */
     @Test
     void aNoteOfAnUnknownTypeIsRefused() {
         JsonObject wrote = call("{\"command\": \"remember\", \"name\": \"chores\", \"description\": \"sweep\", "
@@ -134,5 +161,60 @@ class MemoryToolTest {
         assertFalse(wrote.get("success").getAsBoolean());
         assertTrue(wrote.get("message").getAsString().contains("owner, world, lesson"), wrote.toString());
         assertNull(notes.find("chores"));
+    }
+
+    @Test
+    void sharedHistoryFollowsCorrectionsAndForgettingWithoutReadingBodies() {
+        try {
+            call("{\"command\":\"remember\",\"name\":\"gate\",\"type\":\"project\",\"description\":\"East Gate built\",\"content\":\"private details\"}");
+            call("{\"command\":\"remember\",\"name\":\"walk\",\"type\":\"event\",\"description\":\"east gate visit\"}");
+            var reply = call("{\"command\":\"timeline\",\"query\":\"EAST GATE\"}");
+            assertTrue(reply.get("success").getAsBoolean(), reply.toString());
+            var line = reply.get("message").getAsString();
+            assertTrue(line.contains("milestone days: 1") && line.contains("Matching notes: 2"), line);
+            assertFalse(line.contains("private details"));
+            call("{\"command\":\"remember\",\"name\":\"gate\",\"type\":\"project\",\"description\":\"West Gate built\"}");
+            assertFalse(MemoryTool.timeline(notes, "East Gate").contains("built"));
+            notes.forget("walk");
+            assertEquals("(no matching shared history)", MemoryTool.timeline(notes, "east gate"));
+        } finally {
+            notes.forget("walk");
+            notes.forget("gate");
+        }
+    }
+
+    @Test
+    void sharedHistoryGrowsWithSeparateDaysAndShrinksAfterCorrections() {
+        var day = new java.util.concurrent.atomic.AtomicInteger(3);
+        var own = new NoteBook(new com.dwinovo.numen.api.agent.memory.MemoryShelf(), day::get);
+        own.write("owner", "东门只看完成汇报", "owner", "");
+        own.write("where", "东门位置", "world", "");
+        assertTrue(MemoryTool.timeline(own, "东门").contains("no shared milestones recorded"));
+        own.write("gate", "东门选址", "project", "");
+        own.write("gather", "东门备料", "event", "");
+        assertTrue(MemoryTool.timeline(own, "东门").contains("one day of shared milestones"));
+        day.incrementAndGet();
+        own.write("done", "东门完工", "event", "");
+        assertTrue(MemoryTool.timeline(own, "东门").contains("repeated collaboration"));
+        own.forget("done");
+        assertTrue(MemoryTool.timeline(own, "东门").contains("milestone days: 1"));
+        own.clear();
+        assertEquals("(no matching shared history)", MemoryTool.timeline(own, null));
+    }
+
+    @Test
+    void onlyEightRecentEntriesAppearAndOnlyEventAndProjectDaysCount() {
+        var own = new NoteBook(new com.dwinovo.numen.api.agent.memory.MemoryShelf(), () -> 7);
+        var headers = new java.util.ArrayList<NoteBook.Header>();
+        for (int i = 0; i < 12; i++) {
+            headers.add(new NoteBook.Header("marker-" + i, "note " + i, i < 4 ? "habit" : "event", i));
+        }
+        own.load(headers);
+        String summary = MemoryTool.timeline(own, null);
+        assertTrue(summary.contains("days: 8") && summary.contains("Matching notes: 12"), summary);
+        assertEquals(9, summary.lines().count());
+        assertTrue(summary.contains("longer shared history"));
+        assertTrue(summary.contains("marker-11"));
+        assertFalse(summary.contains("marker-3"));
     }
 }

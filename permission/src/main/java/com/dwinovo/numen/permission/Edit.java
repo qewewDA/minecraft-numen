@@ -1,5 +1,7 @@
 package com.dwinovo.numen.permission;
 
+import java.util.Objects;
+
 /**
  * 对一只同伴的设置做的一次改动,和"这一下是调松还是调严":她(模型)自己只能往严了调,调松要主人点头。
  * 严与松的判据只在这里:档位往严的一头走是严,往松的一头走是松;名单里记进一项是松(多了一样不用问的),删掉一项是严。
@@ -23,6 +25,7 @@ public sealed interface Edit {
 
         @Override
         public boolean loosens(Settings now) {
+            Objects.requireNonNull(tier, "tier");
             return now.tier(verb).stricterThan(tier);
         }
     }

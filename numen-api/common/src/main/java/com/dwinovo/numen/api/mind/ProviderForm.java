@@ -94,17 +94,27 @@ public final class ProviderForm {
         if (!endpoint.hasUrl()) {
             return CompletableFuture.completedFuture(state(STATE_NEED_URL));
         }
-        return NumenLlmClient.forEndpoint(endpoint)
+        return runCheck(() -> NumenLlmClient.forEndpoint(endpoint)
                 .chatStreaming(List.of(new ConvoState.Msg.User("ping")), Pictures.NONE, List.of(), "", null,
-                        new CancelToken(), null)
-                .handle((result, error) -> {
-                    if (error == null) {
-                        return state(STATE_OK);
-                    }
-                    JsonObject failed = state(STATE_FAILED);
-                    failed.add("cause", CompanionState.cause(Cause.fromError(error)));
-                    return failed;
-                });
+                        new CancelToken(), null));
+    }
+
+    static CompletableFuture<JsonObject> runCheck(
+            java.util.function.Supplier<CompletableFuture<NumenLlmClient.ChatResult>> attempt) {
+        CompletableFuture<NumenLlmClient.ChatResult> call;
+        try {
+            call = attempt.get();
+        } catch (RuntimeException ex) {
+            call = CompletableFuture.failedFuture(ex);
+        }
+        return call.handle((result, error) -> {
+            if (error == null) {
+                return state(STATE_OK);
+            }
+            JsonObject failed = state(STATE_FAILED);
+            failed.add("cause", CompanionState.cause(Cause.fromError(error)));
+            return failed;
+        });
     }
 
     static JsonObject state(String state) {

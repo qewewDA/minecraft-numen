@@ -51,11 +51,16 @@ public final class LegacySchedules {
 
     /** 服务端答复了:旧文件改名,不删。改不成记一行,下次坐上座位还会再问。 */
     public static void handedOver(Path file) {
+        Path target = file.resolveSibling(HANDED_OVER);
         try {
-            Files.move(file, file.resolveSibling(HANDED_OVER), StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException e) {
-            Constants.LOG.warn("[numen-schedule] the server answered for the schedules in {}, but the file could not be renamed: {}",
-                    file, e.toString());
+            Files.move(file, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException atomicFailed) {
+            try {
+                Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException e) {
+                Constants.LOG.warn("[numen-schedule] the server answered for the schedules in {}, but the file could not be renamed: {}",
+                        file, e.toString());
+            }
         }
     }
 }

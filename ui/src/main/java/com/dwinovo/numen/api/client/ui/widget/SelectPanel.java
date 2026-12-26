@@ -3,6 +3,7 @@ package com.dwinovo.numen.api.client.ui.widget;
 import com.dwinovo.numen.api.client.ui.IDrawSurface;
 import com.dwinovo.numen.api.client.ui.NumenStyle;
 import com.dwinovo.numen.api.client.ui.NumenTheme;
+import com.dwinovo.numen.api.client.ui.TextClip;
 
 import java.util.List;
 
@@ -189,18 +190,7 @@ public final class SelectPanel extends Popup {
         if (room <= 0) {
             return;
         }
-        String note = clip(s, row.note(), room);
+        String note = TextClip.fitWithin(s, row.note(), room);
         s.drawText(note, right - s.textWidth(note), textY, c.textMuted(), false);
-    }
-
-    private static String clip(IDrawSurface s, String text, int maxW) {
-        if (s.textWidth(text) <= maxW) {
-            return text;
-        }
-        String out = text;
-        while (out.length() > 1 && s.textWidth(out + "…") > maxW) {
-            out = out.substring(0, out.length() - 1);
-        }
-        return out + "…";
     }
 }

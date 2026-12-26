@@ -6,7 +6,9 @@ import com.dwinovo.numen.plugins.minecraft.pathing.drive.LiveWorld;
 import com.dwinovo.numen.plugins.minecraft.pathing.plan.CostModel;
 import com.dwinovo.numen.plugins.minecraft.pathing.plan.DigRules;
 import com.dwinovo.numen.plugins.minecraft.pathing.plan.Edit;
+import com.dwinovo.numen.plugins.minecraft.pathing.plan.Permit;
 import com.dwinovo.numen.plugins.minecraft.pathing.plan.Reason;
+import com.dwinovo.numen.plugins.minecraft.pathing.plan.WorldView;
 import com.dwinovo.numen.plugins.minecraft.pathing.spec.RouteSpec;
 
 import net.minecraft.core.BlockPos;
@@ -22,16 +24,55 @@ import net.minecraft.world.level.block.state.BlockState;
 public final class DigQuote {
 
     private final CostModel model;
-    private final LiveWorld world;
+    private final WorldView world;
 
-    private DigQuote(CostModel model, LiveWorld world) {
+    private DigQuote(CostModel model, WorldView world) {
         this.model = model;
         this.world = world;
     }
 
     /** 按 {@code spec} 与她此刻的身体、端口给挖掘定价。 */
     public static DigQuote of(NumenPlayer player, RouteSpec spec) {
-        return new DigQuote(CompanionPorts.model(player, spec), new LiveWorld(player.serverLevel()));
+        return of(player, spec, pos -> com.dwinovo.numen.api.permission.Action.DigPurpose.TARGET);
+    }
+
+    public static DigQuote of(NumenPlayer player, RouteSpec spec,
+                              java.util.function.Function<BlockPos, com.dwinovo.numen.api.permission.Action.DigPurpose> purpose) {
+        return new DigQuote(CompanionPorts.model(player, spec, purpose), new LiveWorld(player.serverLevel()));
+    }
+
+    /** 用已有的成本模型与世界视图构造报价器(供无头测试或复用模型)。 */
+    public static DigQuote of(CostModel model, WorldView world) {
+        return new DigQuote(model, world);
+    }
+
+    /**
+     * 单次 {@link CostModel#admitDig} 完成准入、是否要问主人、价钱与拒绝理由的计算。
+     * 价钱按站着挖、眼睛不在水里算。
+     */
+    public Quote inspect(BlockPos pos, BlockState state) {
+        return toQuote(model.admitDig(world, pos, state), pos, state);
+    }
+
+    /**
+     * 同 {@link #inspect},并在拒绝时一并带回 {@link NavText#refused} 文案,避免寻路去处再调用一次 {@code admitDig}。
+     */
+    public Inspection inspectDetailed(BlockPos pos, BlockState state) {
+        CostModel.Admission admission = model.admitDig(world, pos, state);
+        Quote quote = toQuote(admission, pos, state);
+        String refusedText = admission.ok() ? null : NavText.refused(admission.refused(), admission.detail());
+        return new Inspection(quote, refusedText);
+    }
+
+    private Quote toQuote(CostModel.Admission admission, BlockPos pos, BlockState state) {
+        if (!admission.ok()) {
+            boolean breakable = admission.refused() == Reason.DENIED;
+            Object refusal = breakable ? admission.detail() : null;
+            return new Quote(breakable, false, Double.POSITIVE_INFINITY, refusal);
+        }
+        boolean asks = admission.permit() instanceof Permit.Ask;
+        double cost = model.digCost(new Edit.Dig(pos, state, admission.permit(), false, true));
+        return new Quote(true, asks, cost, null);
     }
 
     /**
@@ -39,11 +80,8 @@ public final class DigQuote {
      * 为 null)。价钱按站着挖、眼睛不在水里算。
      */
     public Price price(BlockPos pos, BlockState state) {
-        CostModel.Admission admission = model.admitDig(world, pos, state);
-        if (!admission.ok()) {
-            return new Price(Double.POSITIVE_INFINITY, admission.refused() == Reason.DENIED ? admission.detail() : null);
-        }
-        return new Price(model.digCost(new Edit.Dig(pos, state, admission.permit(), false, true)), null);
+        Quote quote = inspect(pos, state);
+        return new Price(quote.cost(), quote.refusal());
     }
 
     /**
@@ -58,7 +96,7 @@ public final class DigQuote {
     /** 挖这一格要先问主人(规格把要问的格算能走,价钱已经乘了倍数)。 */
     public boolean asks(BlockPos pos, BlockState state) {
         CostModel.Admission admission = model.admitDig(world, pos, state);
-        return admission.ok() && admission.permit() instanceof com.dwinovo.numen.plugins.minecraft.pathing.plan.Permit.Ask;
+        return admission.ok() && admission.permit() instanceof Permit.Ask;
     }
 
     /** 按这份规格挖这一格为什么不行(回执里的说法);挖得了为 null。 */
@@ -75,6 +113,24 @@ public final class DigQuote {
         LiveWorld world = new LiveWorld(player.serverLevel());
         return DigRules.check(world, Snapshots.of(player), pos, world.getBlockState(pos)) == null;
     }
+
+    /**
+     * 挖一格的单次评估结果。
+     *
+     * @param breakable 规格与物理上是否挖得成(许可拒绝仍为 true,价钱无穷)
+     * @param asks      是否要先问主人
+     * @param cost      价钱;挖不成是无穷
+     * @param refusal   挖不成是因为许可不许时,许可给的理由(权限层的裁决);否则为 null
+     */
+    public record Quote(boolean breakable, boolean asks, double cost, Object refusal) {}
+
+    /**
+     * 带拒绝文案的单次评估结果。
+     *
+     * @param quote       单次评估
+     * @param refusedText 拒绝时的说明;准入时为 null
+     */
+    public record Inspection(Quote quote, String refusedText) {}
 
     /**
      * 挖一格的报价。

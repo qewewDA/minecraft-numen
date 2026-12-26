@@ -1,6 +1,7 @@
 package com.dwinovo.numen.api.agent.llm;
 
 import com.dwinovo.numen.api.agent.provider.LlmToolCall;
+import com.dwinovo.numen.api.ai.AiLog;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -51,8 +52,11 @@ public final class ProtocolView {
                 out.add(a);
                 open.addAll(a.turn().toolCalls());
             } else if (msg instanceof ConvoState.Msg.Tool t) {
-                open.removeIf(call -> call.id().equals(t.toolCallId()));
-                out.add(t);
+                if (open.removeIf(call -> call.id().equals(t.toolCallId()))) {
+                    out.add(t);
+                } else {
+                    AiLog.LOG.warn("[numen-llm] dropping unmatched tool result for call id '{}'", t.toolCallId());
+                }
             } else if (msg instanceof ConvoState.Msg.Halt h) {
                 if (open.isEmpty()) {
                     cutReplies.add(h.reason());

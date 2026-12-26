@@ -1,6 +1,7 @@
 package com.dwinovo.numen.api.client.ui;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,15 +50,25 @@ public final class FadeLayers {
             layers.put(active, l);
         }
         List<View> out = new ArrayList<>(2);
-        for (Map.Entry<String, Layer> e : layers.entrySet()) {
+        Iterator<Map.Entry<String, Layer>> it = layers.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Layer> e = it.next();
             boolean on = e.getKey().equals(active);
             Layer l = e.getValue();
             l.opacity.to(on ? 1f : 0f, reduced ? 0 : Ease.T2, nowMs);
             l.scale.to(on ? 1f : hiddenScale, reduced ? 0 : Ease.T3, nowMs, Tween.Curve.SPRING);
             l.dy.to(on ? 0f : hiddenDy, reduced ? 0 : Ease.T3, nowMs);
             float a = l.opacity.at(nowMs);
-            if (a > 0.01f) out.add(new View(e.getKey(), a, Math.max(0.05f, l.scale.at(nowMs)), l.dy.at(nowMs)));
+            if (a > 0.01f) {
+                out.add(new View(e.getKey(), a, Math.max(0.05f, l.scale.at(nowMs)), l.dy.at(nowMs)));
+            } else if (!on && !l.opacity.running(nowMs)) {
+                it.remove();
+            }
         }
         return out;
+    }
+
+    int layerCount() {
+        return layers.size();
     }
 }

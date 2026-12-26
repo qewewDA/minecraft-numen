@@ -70,8 +70,13 @@ public final class MobDefenseChain implements Task, Reflex {
         /** 整场见过的追兵,按实体 id:收场时看哪些是她打倒的。 */
         final Map<Integer, Mob> seen = new LinkedHashMap<>();
 
-        Episode(Mode mode, long now) {
-            this.mode = mode;
+        final HostileResponse choice;
+        boolean triedEscape;
+        boolean switched;
+
+        Episode(HostileResponse choice, long now) {
+            this.choice = choice;
+            this.mode = Mode.FIGHT;
             this.began = now;
             this.engagedAt = now;
         }
@@ -109,9 +114,20 @@ public final class MobDefenseChain implements Task, Reflex {
         long now = companion.level().getGameTime();
         scan(companion, now);
         if (episode == null) {
-            episode = new Episode(HostileResponse.of(companion) == HostileResponse.FLEE ? Mode.FLEE : Mode.FIGHT, now);
+            episode = new Episode(HostileResponse.of(companion), now);
             Constants.LOG.info("[numen-defense] {} — {} hostile(s) after her",
-                    episode.mode, after.size());
+                    episode.choice, after.size());
+        }
+        // 一场只尝试撤离一次。撤离失败后原地还手，避免下一刻又把还手打断。
+        if ((!dangers.isEmpty() || !after.isEmpty()) && episode.choice.retreat(companion.getHealth(), companion.getMaxHealth(), episode.triedEscape)) {
+            if (episode.response != null) {
+                episode.response.stop(companion, StopReason.REPLACED);
+                companion.controls().releaseAll();
+                episode.response = null;
+                episode.switched = true;
+            }
+            episode.mode = Mode.FLEE;
+            episode.triedEscape = true;
         }
         after.forEach(mob -> episode.seen.putIfAbsent(mob.getId(), mob));
         // 应对没了而场上还有危险就开一个新的,开了当刻就跑一刻:这一刻挨的打要由它认领(见 dealingWith)
@@ -183,7 +199,9 @@ public final class MobDefenseChain implements Task, Reflex {
                 .filter(mob -> mob.isDeadOrDying() && mob.getKillCredit() == companion).toList();
         if (flee) {
             ReflexAccount.finished(companion, held, icon, Activity.of("numen_minecraft.reflex.fled", hp, max),
-                    "Your body ran from hostile mobs on its own and got away.");
+                    (done.switched ? "Your body broke off fighting at low health and escaped." :
+                            "Your body ran from hostile mobs on its own and got away.")
+                            + (down.isEmpty() ? "" : " Kills before escape: " + kinds(down) + "."));
         } else if (down.isEmpty()) {
             ReflexAccount.finished(companion, held, icon, Activity.of("numen_minecraft.reflex.fight_over", hp, max),
                     "Your body fought hostile mobs on its own until they stopped coming at you; it killed none.");
@@ -252,7 +270,7 @@ public final class MobDefenseChain implements Task, Reflex {
 
     @Override
     public String describe() {
-        return "when hostile mobs come at you, your body answers on its own the way the owner set it (fight back, do nothing, or run) "
+        return "when hostile mobs come at you, your body answers on its own the way the owner set it (fight back, do nothing, run, or break off at 35% health) "
                 + "and reports afterwards";
     }
 }

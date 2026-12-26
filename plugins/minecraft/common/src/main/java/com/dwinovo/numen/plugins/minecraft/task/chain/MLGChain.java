@@ -59,6 +59,10 @@ public final class MLGChain implements Task, com.dwinovo.numen.api.task.reflex.R
 
     /** 刚倒下去的那摊水在哪一格;没放过水则 null。 */
     private BlockPos placed;
+    /** 倒水那一刻所在的维度;切维度后不再收旧位置的水。 */
+    private net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> placedDimension;
+    /** 倒水前身上有多少个水桶:手里还带着别的水桶时,只要数量没回到倒水前就还没收完这一摊。 */
+    private int waterBucketsBefore;
     /** 收桶窗口的倒计时。 */
     private int reclaimTicks;
 
@@ -103,12 +107,28 @@ public final class MLGChain implements Task, com.dwinovo.numen.api.task.reflex.R
         if (placed == null || reclaimTicks <= 0) {
             return false;
         }
-        if (!carries(companion, Items.BUCKET) || carries(companion, Items.WATER_BUCKET)) {
-            return false;   // 没空桶可装,或者已经收到手了
+        if (placedDimension != companion.level().dimension() || !companion.level().isLoaded(placed)) {
+            clearPlaced();
+            return false;
+        }
+        if (!needsReclaim(count(companion, Items.BUCKET), count(companion, Items.WATER_BUCKET), waterBucketsBefore)) {
+            return false;   // 没空桶可装,或者水桶数已经回到倒水前
         }
         BlockState state = companion.level().getBlockState(placed);
         return state.getFluidState().getType() == Fluids.WATER
                 && state.getFluidState().isSource();
+    }
+
+    /** 还需要收水吗:手上有空桶,且水桶总数还没回到倒水前(身上带了多桶水时也能继续收)。 */
+    public static boolean needsReclaim(int emptyBuckets, int waterBuckets, int waterBucketsBefore) {
+        return emptyBuckets > 0 && waterBuckets < waterBucketsBefore;
+    }
+
+    private void clearPlaced() {
+        placed = null;
+        placedDimension = null;
+        reclaimTicks = 0;
+        waterBucketsBefore = 0;
     }
 
     @Override
@@ -121,7 +141,7 @@ public final class MLGChain implements Task, com.dwinovo.numen.api.task.reflex.R
         }
         if (placed != null) {
             if (--reclaimTicks <= 0 || !reclaiming(companion)) {
-                placed = null;
+                clearPlaced();
                 return TaskState.RUNNING;
             }
             return reclaim(companion);
@@ -145,6 +165,8 @@ public final class MLGChain implements Task, com.dwinovo.numen.api.task.reflex.R
 
         // 下界的水一倒就蒸发,倒下去只是白扔一个桶。
         if (!companion.level().dimensionType().ultraWarm() && carries(companion, Items.WATER_BUCKET)) {
+            waterBucketsBefore = count(companion, Items.WATER_BUCKET);
+            placedDimension = companion.level().dimension();
             companion.hotbar().grip(Stacks.Which.of(Items.WATER_BUCKET));
             placed = waterLandsAt(companion, aim);
             reclaimTicks = RECLAIM_TICKS;
@@ -190,6 +212,7 @@ public final class MLGChain implements Task, com.dwinovo.numen.api.task.reflex.R
         String how = savedWith == null ? "" : " and broke it with " + savedWith;
         heldSince = -1;
         savedWith = null;
+        clearPlaced();
         ReflexAccount.finished(companion, held, "down", Activity.of("numen_minecraft.reflex.landed"),
                 "Your body braced for a fall on its own" + how + ".");
     }
@@ -197,8 +220,7 @@ public final class MLGChain implements Task, com.dwinovo.numen.api.task.reflex.R
     @Override
     public void stop(NumenPlayer companion, StopReason why) {
         companion.setXRot(0.0f);   // stop staring straight down; the resumed task re-aims as needed
-        placed = null;
-        reclaimTicks = 0;
+        clearPlaced();
         if (why == StopReason.BODY_GONE) {
             heldSince = -1;   // 身体没了:这一回不记账,死讯里有
             savedWith = null;
@@ -261,11 +283,18 @@ public final class MLGChain implements Task, com.dwinovo.numen.api.task.reflex.R
 
     /** 身上(主背包或副手)带着 {@code item}。 */
     private static boolean carries(NumenPlayer companion, net.minecraft.world.item.Item item) {
+        return count(companion, item) > 0;
+    }
+
+    /** 身上(主背包或副手)带着多少个 {@code item}。 */
+    private static int count(NumenPlayer companion, net.minecraft.world.item.Item item) {
         Inventory inv = companion.getInventory();
+        int total = 0;
         for (int i = 0; i < inv.getContainerSize(); i++) {
-            if (inv.getItem(i).is(item)) return true;
+            ItemStack s = inv.getItem(i);
+            if (s.is(item)) total += s.getCount();
         }
-        return false;
+        return total;
     }
 
     /** A placeable fall-dampening block (hay / slime) she carries, or null. */

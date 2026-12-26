@@ -72,10 +72,11 @@ public final class TalkPill {
         barsWidth.to(listening ? 1f : 0f, f.ms(Ease.T3), now);
         barsOpacity.to(listening ? 1f : 0f, f.ms(Ease.T2), now);
         float markW = markWidth.at(now), barsK = barsWidth.at(now), barsA = barsOpacity.at(now);
-        String heard = TextClip.fit(s, m.heard(), HEARD_MAX);
+        String rawHeard = m.heard() != null && !m.heard().isEmpty() ? m.heard() : "";
+        String heard = TextClip.fit(s, rawHeard, HEARD_MAX);
         String time = clock(m.elapsedMs());
         // 字多到被裁短时这一格就是上限那么宽(原型的 max-width),不随裁在哪个字上忽宽忽窄
-        int heardW = heard.equals(m.heard()) ? s.textWidth(heard) : HEARD_MAX;
+        int heardW = heard.equals(rawHeard) ? s.textWidth(heard) : HEARD_MAX;
         int timeW = s.textWidth(time);
         float w = PAD_LEFT + markW + GAP + FACE + GAP + BARS_W * barsK + GAP + (heardW > 0 ? heardW + GAP : 0) + timeW + PAD_RIGHT;
         int y = bottom - H;

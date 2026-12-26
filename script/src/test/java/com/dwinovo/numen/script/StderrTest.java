@@ -79,4 +79,74 @@ class StderrTest {
         assertTrue(stderr.isEmpty());
         assertEquals("", stderr.text());
     }
+
+    @Test
+    void recordsMemoryIsBoundedOnManyDistinctLargeEntries() throws Exception {
+        int total = 10_000;
+        String pad = "x".repeat(4_000);
+        for (int i = 0; i < total; i++) {
+            stderr.write(i + 1, "minecraft.build.place", "entry-" + i + "-" + pad);
+        }
+        java.lang.reflect.Field recordsField = Stderr.class.getDeclaredField("records");
+        recordsField.setAccessible(true);
+        java.util.List<?> records = (java.util.List<?>) recordsField.get(stderr);
+        java.lang.reflect.Field retainedField = Stderr.class.getDeclaredField("retainedChars");
+        retainedField.setAccessible(true);
+        int retained = retainedField.getInt(stderr);
+
+        assertFalse(records.isEmpty());
+        assertTrue(records.size() < 50, "expected bounded record list, got " + records.size());
+        assertTrue(retained <= ScriptLimits.STDERR_CHARS, "retained=" + retained);
+
+        String text = stderr.text();
+        assertTrue(text.length() < ScriptLimits.STDERR_CHARS + 200, text.length() + "");
+        int leftOut = total - records.size();
+        assertTrue(text.contains("[" + leftOut + " more stderr entries ("), text.substring(text.length() - 120));
+        assertTrue(text.endsWith("left out: stderr keeps the first " + ScriptLimits.STDERR_CHARS + " characters]"),
+                text.substring(text.length() - 120));
+    }
+
+    @Test
+    void entriesAfterOverflowDoNotMergeIntoLastRetainedRecord() {
+        int i = 0;
+        String lastKept = null;
+        while (true) {
+            String msg = "msg-" + i + "-" + "a".repeat(500);
+            stderr.write(i + 1, "f", msg);
+            if (stderr.text().contains("more stderr entr")) {
+                break;
+            }
+            lastKept = msg;
+            i++;
+        }
+        assertTrue(lastKept != null);
+        // Repeating the last retained entry after a dropped entry must not fold it into the retained record.
+        stderr.write(i, "f", lastKept);
+        String text = stderr.text();
+        assertFalse(text.contains("(×2)"), text);
+        assertTrue(text.contains("[2 more stderr entries ("), text.substring(text.length() - 120));
+    }
+
+    @Test
+    void repeatedLastEntryCrossingLimitRemainsBoundedAndReported() {
+        int i = 0;
+        while (ScriptLimits.STDERR_CHARS - stderr.text().length() > 300) {
+            stderr.write(i + 1, "f", "m" + i + "-" + "a".repeat(200));
+            i++;
+        }
+        int line = i + 1;
+        int prefixLen = ("line " + line + " f: ").length();
+        // Leave 2 chars of room so the first write fits and " (×2)" (+5 chars) crosses STDERR_CHARS.
+        int tailLen = ScriptLimits.STDERR_CHARS - stderr.text().length() - prefixLen - 3;
+        assertTrue(tailLen > 0 && tailLen <= ScriptLimits.STDERR_RECORD_CHARS, "tailLen=" + tailLen);
+        String tail = "t".repeat(tailLen);
+        stderr.write(line, "f", tail);
+        assertFalse(stderr.text().contains("more stderr entr"), stderr.text());
+        stderr.write(line, "f", tail); // adds " (×2)", pushing retained length over STDERR_CHARS
+        stderr.write(line + 1, "f", "after");
+
+        String text = stderr.text();
+        assertTrue(text.length() < ScriptLimits.STDERR_CHARS + 200, text.length() + "");
+        assertTrue(text.contains("[2 more stderr entries ("), text.substring(Math.max(0, text.length() - 120)));
+    }
 }

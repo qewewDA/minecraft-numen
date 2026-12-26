@@ -120,6 +120,7 @@ public final class PickerBox implements UiRoot.Overlay {
     private final DialogBox box = new DialogBox();
     private UiRoot root;
     private UiRoot inner;
+    private java.util.function.BiFunction<String, Consumer<String>, TextInput> innerInputFactory;
     private TextField search;
 
     private Labels labels;
@@ -156,6 +157,15 @@ public final class PickerBox implements UiRoot.Overlay {
      */
     public void open(UiRoot root, int dimX, int dimY, int dimW, int dimH,
                      Labels labels, Table table, Source source, FreeEntry free, Consumer<Item> onPick) {
+        var factory = root.inputFactory();
+        if (inner == null || this.root != root || innerInputFactory != factory) {
+            if (inner != null) inner.clear();
+            inner = new UiRoot();
+            innerInputFactory = factory;
+            inner.setInputFactory(factory);
+            inner.setClipboard(root::clipboard, root::copyToClipboard);
+            search = inner.add(new TextField("", this::onQuery));
+        }
         this.root = root;
         this.dimX = dimX;
         this.dimY = dimY;
@@ -166,12 +176,6 @@ public final class PickerBox implements UiRoot.Overlay {
         this.source = source;
         this.free = free;
         this.onPick = onPick;
-        if (inner == null) {
-            inner = new UiRoot();
-            inner.setInputFactory(root.inputFactory());
-            inner.setClipboard(root::clipboard, root::copyToClipboard);
-            search = inner.add(new TextField("", this::onQuery));
-        }
         search.placeholder(labels.placeholder());
         search.setValue("");
         query = "";
@@ -293,7 +297,7 @@ public final class PickerBox implements UiRoot.Overlay {
     }
 
     private void draw(IDrawSurface s, NumenTheme.Colors c, int mouseX, int mouseY, long nowMs) {
-        long dt = lastFrameMs < 0 ? 1000 : nowMs - lastFrameMs;
+        long dt = lastFrameMs < 0 ? 1000 : Math.max(0L, nowMs - lastFrameMs);
         lastFrameMs = nowMs;
         int lh = s.lineHeight();
         itemH = lh * 2 + 4;
@@ -331,7 +335,7 @@ public final class PickerBox implements UiRoot.Overlay {
         int ty = cardY + DialogBox.TITLE_TOP;
         s.drawText(labels.title(), tx, ty, fc.textPrimary(), false);
         int hintX = tx + s.textWidth(labels.title()) + 8;
-        s.drawText(TextClip.fit(s, labels.hint(), cardX + cardW - INSET - hintX), hintX, ty, fc.textSecondary(), false);
+        s.drawText(TextClip.fitWithin(s, labels.hint(), cardX + cardW - INSET - hintX), hintX, ty, fc.textSecondary(), false);
 
         search.setBounds(tx, cardY + DialogBox.TITLE_H, cardW - INSET * 2, NumenStyle.CONTROL_H);
         inner.renderContent(s, fc, mouseX, mouseY, nowMs);
@@ -364,7 +368,7 @@ public final class PickerBox implements UiRoot.Overlay {
 
         s.pushScissor(cardX + 1, listTop, cardW - 2, listH);
         if (rows.isEmpty()) {
-            s.drawText(TextClip.fit(s, labels.noMatch().apply(query), cardW - INSET * 2), tx, listTop + 6,
+            s.drawText(TextClip.fitWithin(s, labels.noMatch().apply(query), cardW - INSET * 2), tx, listTop + 6,
                     fc.textSecondary(), false);
         }
         for (int i = 0; i < rows.size(); i++) {
@@ -380,9 +384,10 @@ public final class PickerBox implements UiRoot.Overlay {
         }
         s.popScissor();
 
-        if (maxScroll > 0) {
-            int thumbH = Math.max(10, listH * listH / listContentH);
-            int thumbY = listTop + (listH - thumbH) * scrollY / maxScroll;
+        if (maxScroll > 0 && listH > 0 && listContentH > 0) {
+            int thumbH = Math.min(listH, Math.max(10, listH * listH / listContentH));
+            double ratio = Math.max(0.0, Math.min(1.0, (double) scrollY / maxScroll));
+            int thumbY = listTop + (int) ((listH - thumbH) * ratio);
             s.fillRect(cardX + cardW - 1 - NumenStyle.SCROLLBAR_W, thumbY, NumenStyle.SCROLLBAR_W, thumbH,
                     fc.divider());
         }
@@ -401,16 +406,16 @@ public final class PickerBox implements UiRoot.Overlay {
         for (int i = 0; i < cellCount(it); i++) {
             Column col = table.columns().get(i);
             int cw = columnWidth(s, col);
-            String cell = TextClip.fit(s, it.cells().get(i), cw);
+            String cell = TextClip.fitWithin(s, it.cells().get(i), cw);
             int cx = columnX(s, i) + (col.right() ? cw - s.textWidth(cell) : 0);
             s.drawText(cell, cx, NumenStyle.textTop(ry, itemH), fc.textSecondary(), false);
         }
         // 有小字的是两行一块,没有的就一行,都在这一条里居中
         int ty = NumenStyle.textTop(ry, itemH, it.detail().isEmpty() ? 1 : 2, lh);
-        s.drawText(TextClip.fit(s, it.title(), room), textX, ty, fc.textPrimary(), false);
+        s.drawText(TextClip.fitWithin(s, it.title(), room), textX, ty, fc.textPrimary(), false);
         if (!it.detail().isEmpty()) {
             // 当前行铺着悬停底,次要小字提一档对比,免得糊在底色里
-            s.drawText(TextClip.fit(s, it.detail(), room), textX, ty + lh,
+            s.drawText(TextClip.fitWithin(s, it.detail(), room), textX, ty + lh,
                     isActive ? fc.textSecondary() : fc.textMuted(), false);
         }
     }
@@ -446,7 +451,7 @@ public final class PickerBox implements UiRoot.Overlay {
         for (int i = 0; i < table.columns().size(); i++) {
             Column col = table.columns().get(i);
             int cw = columnWidth(s, col);
-            String h = TextClip.fit(s, col.header(), cw);
+            String h = TextClip.fitWithin(s, col.header(), cw);
             s.drawText(h, columnX(s, i) + (col.right() ? cw - s.textWidth(h) : 0), ty, fc.textSecondary(), false);
         }
     }

@@ -117,4 +117,50 @@ class MentionsTest {
                 new Mentions.Member(UUID.randomUUID(), "小柚"));
         assertEquals(List.of("@小柚"), Mentions.words(twins));
     }
+
+    @Test
+    void turkishDottedIKeepsExactOriginalSpanIndices() {
+        UUID bob = UUID.randomUUID();
+        UUID irem = UUID.randomUUID();
+        UUID shortI = UUID.randomUUID();
+        UUID ann = UUID.randomUUID();
+        UUID anna = UUID.randomUUID();
+        List<Mentions.Member> members = List.of(
+                new Mentions.Member(bob, "Bob"),
+                new Mentions.Member(irem, "İrem"),
+                new Mentions.Member(shortI, "i"),
+                new Mentions.Member(ann, "Ann"),
+                new Mentions.Member(anna, "Anna"));
+
+        String line1 = "İyi @Bob";
+        List<Mentions.Span> s1 = Mentions.spans(line1, members);
+        assertEquals(1, s1.size());
+        assertEquals("@Bob", line1.substring(s1.get(0).start(), s1.get(0).end()));
+        assertEquals(List.of(bob), s1.get(0).whom());
+
+        String line2 = "İyi İrem @İrem selam @Bob";
+        List<Mentions.Span> s2 = Mentions.spans(line2, members);
+        assertEquals(2, s2.size());
+        assertEquals("@İrem", line2.substring(s2.get(0).start(), s2.get(0).end()));
+        assertEquals(List.of(irem), s2.get(0).whom());
+        assertEquals("@Bob", line2.substring(s2.get(1).start(), s2.get(1).end()));
+        assertEquals(List.of(bob), s2.get(1).whom());
+
+        assertEquals(List.of(), Mentions.spans("@İrem", List.of(new Mentions.Member(shortI, "i"))));
+        assertEquals(List.of(), Mentions.spans("@İ", List.of(new Mentions.Member(shortI, "i"))));
+
+        String line3 = "İyi @Ann İrem @Anna";
+        List<Mentions.Span> s3 = Mentions.spans(line3, members);
+        assertEquals(2, s3.size());
+        assertEquals("@Ann", line3.substring(s3.get(0).start(), s3.get(0).end()));
+        assertEquals(List.of(ann), s3.get(0).whom());
+        assertEquals("@Anna", line3.substring(s3.get(1).start(), s3.get(1).end()));
+        assertEquals(List.of(anna), s3.get(1).whom());
+
+        String line4 = "İİ😀 @Bob";
+        List<Mentions.Span> s4 = Mentions.spans(line4, members);
+        assertEquals(1, s4.size());
+        assertEquals("@Bob", line4.substring(s4.get(0).start(), s4.get(0).end()));
+        assertEquals(List.of(bob), s4.get(0).whom());
+    }
 }

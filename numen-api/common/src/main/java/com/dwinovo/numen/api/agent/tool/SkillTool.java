@@ -25,6 +25,11 @@ public final class SkillTool implements NumenTool {
 
 
     @Override
+    public boolean keepFullResult() {
+        return true;
+    }
+
+    @Override
     public String name() {
         return NAME;
     }

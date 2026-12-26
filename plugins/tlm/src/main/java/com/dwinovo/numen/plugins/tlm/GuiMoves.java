@@ -1,11 +1,14 @@
 package com.dwinovo.numen.plugins.tlm;
 
 import com.dwinovo.numen.api.entity.Stacks;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -19,55 +22,89 @@ import java.util.List;
  */
 final class GuiMoves {
 
+    private static final Logger LOG = LoggerFactory.getLogger("numen-tlm");
+
     private GuiMoves() {}
 
     /** 把她背包里 {@code which} 要的那一种搬进 {@code into} 这几格,至多 {@code count} 件;先并进已有的同一种,再放空格。 */
     static void give(ServerPlayer her, Stacks.Which which, int count, List<Slot> into) {
         int left = count;
-        for (Slot own : own(her)) {
-            if (left <= 0) {
-                return;
+        try {
+            for (Slot own : own(her)) {
+                if (left <= 0) {
+                    return;
+                }
+                if (!which.matches(own.getItem())) {
+                    continue;
+                }
+                int have = own.getItem().getCount();
+                int want = Math.min(left, have);
+                click(her, own, false);
+                put(her, own, have - want);
+                for (Slot slot : stackedFirst(into)) {
+                    put(her, slot, Math.min(room(slot, carried(her)), carried(her).getCount()));
+                }
+                int over = want - carried(her).getCount();
+                put(her, own, carried(her).getCount());
+                left -= over;
+                if (over < want) {
+                    return;
+                }
             }
-            if (!which.matches(own.getItem())) {
-                continue;
-            }
-            int have = own.getItem().getCount();
-            int want = Math.min(left, have);
-            click(her, own, false);
-            put(her, own, have - want);
-            for (Slot slot : stackedFirst(into)) {
-                put(her, slot, Math.min(room(slot, carried(her)), carried(her).getCount()));
-            }
-            int over = want - carried(her).getCount();
-            put(her, own, carried(her).getCount());
-            left -= over;
-            if (over < want) {
-                return;
-            }
+        } finally {
+            settleCarried(her);
         }
     }
 
     /** 把 {@code from} 这几格里的 {@code item} 搬进她的背包,至多 {@code count} 件;一格里多出来的留在原处。 */
     static void take(ServerPlayer her, Item item, int count, List<Slot> from) {
         int left = count;
-        for (Slot slot : from) {
-            if (left <= 0) {
+        try {
+            for (Slot slot : from) {
+                if (left <= 0) {
+                    return;
+                }
+                if (!slot.getItem().is(item) || !slot.mayPickup(her)) {
+                    continue;
+                }
+                click(her, slot, false);
+                int picked = carried(her).getCount();
+                int keep = picked - Math.min(left, picked);
+                for (Slot own : stackedFirst(own(her))) {
+                    put(her, own, Math.min(room(own, carried(her)), carried(her).getCount() - keep));
+                }
+                int got = picked - carried(her).getCount();
+                put(her, slot, carried(her).getCount());
+                left -= got;
+                if (got < picked - keep) {
+                    return;
+                }
+            }
+        } finally {
+            settleCarried(her);
+        }
+    }
+
+    /** 退出界面前把光标上的余数塞回她自己的背包格,避免关界面时被丢出或算错件数。 */
+    private static void settleCarried(ServerPlayer her) {
+        if (carried(her).isEmpty()) {
+            return;
+        }
+        for (Slot slot : stackedFirst(own(her))) {
+            ItemStack cursor = carried(her);
+            if (cursor.isEmpty()) {
                 return;
             }
-            if (!slot.getItem().is(item) || !slot.mayPickup(her)) {
-                continue;
-            }
-            click(her, slot, false);
-            int picked = carried(her).getCount();
-            int keep = picked - Math.min(left, picked);
-            for (Slot own : stackedFirst(own(her))) {
-                put(her, own, Math.min(room(own, carried(her)), carried(her).getCount() - keep));
-            }
-            int got = picked - carried(her).getCount();
-            put(her, slot, carried(her).getCount());
-            left -= got;
-            if (got < picked - keep) {
-                return;
+            put(her, slot, Math.min(room(slot, cursor), cursor.getCount()));
+        }
+        ItemStack leftover = carried(her);
+        if (!leftover.isEmpty()) {
+            her.containerMenu.setCarried(ItemStack.EMPTY);
+            her.getInventory().add(leftover);
+            if (!leftover.isEmpty()) {
+                her.containerMenu.setCarried(leftover);
+                LOG.warn("Could not return {}x {} to {}'s inventory before closing menu; leaving it on cursor",
+                        leftover.getCount(), BuiltInRegistries.ITEM.getKey(leftover.getItem()), her.getName().getString());
             }
         }
     }

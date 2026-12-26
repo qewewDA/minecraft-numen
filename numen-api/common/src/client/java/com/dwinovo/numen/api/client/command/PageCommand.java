@@ -11,7 +11,7 @@ import com.dwinovo.numen.api.client.agent.CompanionView;
 public interface PageCommand extends ChatCommand {
 
     /** 资料页上能被命令带去的节。 */
-    enum Page { MEMORY }
+    enum Page { MEMORY, JOBS }
 
     /** 要打开的那一节。 */
     Page page();

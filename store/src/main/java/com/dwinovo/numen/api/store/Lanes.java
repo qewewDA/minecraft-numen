@@ -15,9 +15,19 @@ import java.util.function.Consumer;
  */
 public final class Lanes {
 
+    private static final class Entry {
+        final SerialExecutor lane;
+        final Executor handle;
+
+        Entry(SerialExecutor lane, Executor handle) {
+            this.lane = lane;
+            this.handle = handle;
+        }
+    }
+
     private final Executor delegate;
     private final Consumer<StoreException> onError;
-    private final Map<String, SerialExecutor> lanes = new ConcurrentHashMap<>();
+    private final Map<String, Entry> lanes = new ConcurrentHashMap<>();
 
     /**
      * @param delegate 真正跑磁盘任务的执行器(各车道共用)
@@ -28,9 +38,27 @@ public final class Lanes {
         this.onError = onError;
     }
 
-    /** 这个键的车道,接成 {@link Io};第一次用时建。 */
+    /** 这个键的车道,接成 {@link Io};同一键在 {@link #forget} 前复用同一句柄,提交时按需建或复用车道。 */
     public Io io(String key) {
-        return new Io(lanes.computeIfAbsent(key, k -> new SerialExecutor(delegate)), onError);
+        Entry entry = lanes.computeIfAbsent(key,
+                k -> new Entry(new SerialExecutor(delegate), task -> submit(k, task)));
+        return new Io(entry.handle, onError);
+    }
+
+    private void submit(String key, Runnable task) {
+        SerialExecutor[] toStart = new SerialExecutor[1];
+        // 在 map 锁内只做入队,不调 delegate.execute,避免同步执行器回调本类时死锁
+        lanes.compute(key, (k, existing) -> {
+            Entry entry = existing != null ? existing
+                    : new Entry(new SerialExecutor(delegate), t -> submit(k, t));
+            if (entry.lane.enqueue(task)) {
+                toStart[0] = entry.lane;
+            }
+            return entry;
+        });
+        if (toStart[0] != null) {
+            toStart[0].startDrain(task);
+        }
     }
 
     /**
@@ -41,16 +69,16 @@ public final class Lanes {
     public boolean drain(long timeout, TimeUnit unit) throws InterruptedException {
         long deadline = System.nanoTime() + unit.toNanos(timeout);
         boolean all = true;
-        for (SerialExecutor lane : lanes.values()) {
+        for (Entry entry : lanes.values()) {
             long left = Math.max(0, deadline - System.nanoTime());
-            all &= lane.awaitIdle(left, TimeUnit.NANOSECONDS);
+            all &= entry.lane.awaitIdle(left, TimeUnit.NANOSECONDS);
         }
         return all;
     }
 
     /** 此刻还有写没落下去的车道:有就是一句说明,没有是 {@code null}。只读;GameTest 服务器每刻据此等写盘落定。 */
     public String busy() {
-        long writing = lanes.values().stream().filter(lane -> !lane.idle()).count();
+        long writing = lanes.values().stream().filter(entry -> !entry.lane.idle()).count();
         return writing == 0 ? null : writing + " disk lane(s) still writing";
     }
 
@@ -59,9 +87,21 @@ public final class Lanes {
      * {@link #drain} 里:当场拿走的话,停机排空与 GameTest 每刻的等待都看不见这条车道上还在跑的活。
      */
     public void forget(String key) {
-        SerialExecutor lane = lanes.get(key);
-        if (lane != null) {
-            lane.execute(() -> lanes.remove(key, lane));
+        SerialExecutor[] target = new SerialExecutor[1];
+        boolean[] start = new boolean[1];
+        Runnable[] cleanupRef = new Runnable[1];
+        lanes.computeIfPresent(key, (k, entry) -> {
+            if (entry.lane.idle()) {
+                return null;
+            }
+            target[0] = entry.lane;
+            cleanupRef[0] = () -> lanes.computeIfPresent(key,
+                    (k2, current) -> current == entry && !entry.lane.hasQueued() ? null : current);
+            start[0] = entry.lane.enqueue(cleanupRef[0]);
+            return entry;
+        });
+        if (start[0]) {
+            target[0].startDrain(cleanupRef[0]);
         }
     }
 }

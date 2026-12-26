@@ -26,6 +26,7 @@ public final class UiRoot {
 
     private final List<Widget> widgets = new ArrayList<>();
     private Widget focused;
+    private int focusVersion;
     private Overlay overlay;
     /** 已经放手、还在画退场的浮层(见 {@link Overlay#renderLeaving}):不接事件,只画到它说画完。 */
     private final List<Overlay> leaving = new ArrayList<>();
@@ -99,16 +100,24 @@ public final class UiRoot {
     public <T extends Widget> T add(T widget) {
         // 输入框在加进来这一刻换上宿主的真编辑器。放这里而不是构造器里:
         // 构造时还不知道会被加进哪个根,拿不到工厂。
-        if (widget instanceof TextField tf) tf.attachHost(this);
         widget.root = this;
+        if (widget instanceof TextField tf) tf.attachHost(this);
         widgets.add(widget);
         return widget;
     }
 
     /** 清控件与浮层;还在退场的照样画完——它只是几帧画面,和控件树无关。 */
     public void clear() {
-        focused = null;
-        overlay = null;
+        setFocus(null);
+        if (overlay != null) {
+            Overlay prev = overlay;
+            prev.closeOverlay();
+            overlay = null;
+        }
+        for (Widget widget : widgets) {
+            if (widget instanceof TextField field) field.detachHost();
+            widget.root = null;
+        }
         widgets.clear();
     }
 
@@ -139,16 +148,24 @@ public final class UiRoot {
     public void copyToClipboard(String text) { clipboardSet.accept(text); }
 
     public void openOverlay(Overlay o) {
+        if (o == null) return;
+        setFocus(null);
+        if (overlay != null && overlay != o) {
+            Overlay prev = overlay;
+            prev.closeOverlay();
+            if (overlay == prev) release();
+        }
         leaving.remove(o);   // 淡出途中又开:收回来,不再当退场画
         overlay = o;
     }
 
     public void closeOverlay(Overlay o) {
-        if (overlay == o) release();
+        if (o != null && overlay == o) release();
     }
 
     /** 浮层通道放手:事件不再给它,画面转进退场。 */
     private void release() {
+        if (overlay == null) return;
         if (!leaving.contains(overlay)) leaving.add(overlay);
         overlay = null;
     }
@@ -188,11 +205,12 @@ public final class UiRoot {
         for (int i = widgets.size() - 1; i >= 0; i--) {
             Widget w = widgets.get(i);
             if (!w.visible || !w.contains(mx, my)) continue;
+            int beforeFocus = focusVersion;
             boolean handled = w.enabled && w.mouseClicked(mx, my, button);
-            setFocus(w.focusable() && w.enabled ? w : null);
-            return handled || w.focusable();
+            if (button == 0 && focusVersion == beforeFocus) setFocus(w.focusable() && w.enabled ? w : null);
+            return handled || (button == 0 && w.focusable());
         }
-        setFocus(null);
+        if (button == 0) setFocus(null);
         return false;
     }
 
@@ -205,6 +223,7 @@ public final class UiRoot {
     }
 
     public boolean mouseDragged(double mx, double my, double dx, double dy) {
+        if (overlay != null) return false;
         for (int i = widgets.size() - 1; i >= 0; i--) {
             Widget w = widgets.get(i);
             if (w.visible && w.mouseDragged(mx, my, dx, dy)) return true;
@@ -229,28 +248,34 @@ public final class UiRoot {
             return true;
         }
         if (overlay != null && overlay.overlayKey(keyCode, modifiers)) return true;
-        return focused != null && focused.keyPressed(keyCode, modifiers);
+        return focused != null && focused.visible && focused.enabled && focused.keyPressed(keyCode, modifiers);
     }
 
     public boolean charTyped(char ch) {
         if (overlay != null && overlay.overlayChar(ch)) return true;
-        return focused != null && focused.charTyped(ch);
+        return focused != null && focused.visible && focused.enabled && focused.charTyped(ch);
     }
 
     public Widget focusedWidget() { return focused; }
 
     /** 宿主指定初始焦点(如聊天输入框:开屏即可打字)。 */
     public void requestFocus(Widget target) {
-        if (target == null || target.focusable()) setFocus(target);
+        if (target == null || (target.focusable() && target.visible && target.enabled)) {
+            setFocus(target);
+        }
     }
 
     void setFocus(Widget target) {
         if (focused == target) return;
+        focusVersion++;
         if (focused != null) {
             focused.focused = false;
             focused.onFocusLost();
         }
         focused = target;
-        if (target != null) target.focused = true;
+        if (target != null) {
+            target.focused = true;
+            target.onFocusGained();
+        }
     }
 }

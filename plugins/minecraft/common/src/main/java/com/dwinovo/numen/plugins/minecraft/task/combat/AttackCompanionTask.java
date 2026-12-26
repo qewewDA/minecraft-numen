@@ -154,7 +154,7 @@ public final class AttackCompanionTask extends AbstractCompanionTask<AttackTaskR
 
     @Override
     public boolean dealingWith(NumenPlayer companion, Entity attacker) {
-        return fighting.contains(attacker.getId());
+        return attacker != null && fighting.contains(attacker.getId());
     }
 
     @Override
@@ -188,19 +188,19 @@ public final class AttackCompanionTask extends AbstractCompanionTask<AttackTaskR
         if (target != null) {
             lastTargetPosition = target.position();
         }
+        // Update ranged/melee mode before ticking the shield so switching to ranged drops it immediately.
+        if (move.action() == AttackPlan.Action.SKIRMISH) {
+            bowFighting = false;
+        } else if (move.action() == AttackPlan.Action.RANGED) {
+            bowFighting = true;
+        }
         // 攻击与移动<b>正交</b>:每刻先问一次"冷却好了吗、够得着谁吗",够得着就打 ——
         // 不管这一刻在靠近、在拉开、还是站着。攻击不影响寻路,最多让她回个头。
         tickShield();
         tickWeapon(field);
         return switch (move.action()) {
-            case SKIRMISH -> {
-                bowFighting = false;
-                yield closeIn();
-            }
-            case RANGED -> {
-                bowFighting = true;
-                yield bowFight();
-            }
+            case SKIRMISH -> closeIn();
+            case RANGED -> bowFight();
             case DONE -> finish();
         };
     }
@@ -456,6 +456,9 @@ public final class AttackCompanionTask extends AbstractCompanionTask<AttackTaskR
      */
     private void tickShield() {
         if (bowFighting) {
+            if (shieldRaised()) {
+                player.releaseUsingItem();
+            }
             return;
         }
         boolean raised = shieldRaised();
@@ -852,6 +855,9 @@ public final class AttackCompanionTask extends AbstractCompanionTask<AttackTaskR
     @Override
     protected void cleanup() {
         abortShot();
+        if (shieldRaised()) {
+            player.releaseUsingItem();
+        }
         player.controls().releaseAll();
         super.cleanup();
     }

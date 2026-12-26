@@ -26,7 +26,7 @@ import java.util.function.IntSupplier;
  * 展开。设计自己会降级,不需要在两种记忆之间做选择。
  *
  * <h2>不做的事</h2>
- * 没有检索、没有淘汰、没有自动抽取、没有拿世界复核。记忆是线索不是事实,过期的那条
+ * 按名字与说明检索，不自动淘汰、抽取或拿世界复核。记忆是线索不是事实,过期的那条
  * 她走一趟就知道了,回执会告诉她——这是循环本来就在干的事,不必另起一套机制。
  * 条数到顶不拒绝写入,只在索引上把余量摆给她看,由她自己合并或删。
  *
@@ -37,8 +37,8 @@ public final class NoteBook {
     /** 索引上摆给她看的余量分母。到顶不拒写,只提醒——删哪条是她的事,不是我们的。 */
     public static final int SOFT_MAX = 50;
 
-    /** 札记只有三种,索引里按它标出来。 */
-    public static final List<String> TYPES = List.of("owner", "world", "lesson");
+    /** 原有三项保留顺序，资料面板、模型工具和索引共用类型。 */
+    public static final List<String> TYPES = List.of("owner", "world", "lesson", "event", "habit", "project");
 
     /** 不写类型时记成哪一种:多数札记记的是看到的地方与东西。 */
     public static final String DEFAULT_TYPE = "world";
@@ -136,18 +136,61 @@ public final class NoteBook {
      * 不靠一个空块去说。
      */
     public synchronized String formatXml() {
+        return formatXml(null, null);
+    }
+
+    /** 只查索引，关键字检索与共同经历使用同样的匹配和排序。 */
+    public synchronized List<Header> matching(String type, String query) {
+        String term = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
         List<Header> notes = index();
+        if (type != null) typeOrDefault(type);
+        if (type != null || !term.isEmpty()) {
+            notes.removeIf(h -> type != null && !type.equals(h.type())
+                    || !term.isEmpty() && !h.name().toLowerCase(Locale.ROOT).contains(term)
+                            && !h.description().toLowerCase(Locale.ROOT).contains(term));
+        }
+        return notes;
+    }
+
+    public synchronized String formatXml(String type, String query) {
+        List<Header> notes = matching(type, query);
         if (notes.isEmpty()) {
             return "";
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append("<memory count=\"").append(notes.size()).append('/').append(SOFT_MAX).append("\">\n");
+        return indexXml(notes, notes.size(), null);
+    }
+
+    /** 一份完整索引之后只传变化的索引行。删除由键名传达，旧描述和正文不能跟着出现。 */
+    public static String updateXml(List<Header> previous, List<Header> current) {
+        if (previous.isEmpty()) return current.isEmpty() ? "" : indexXml(current, current.size(), null);
+        if (previous.equals(current)) return "";
+        if (current.isEmpty()) return indexXml(current, 0, null);
+        Map<String, Header> left = new java.util.LinkedHashMap<>();
+        previous.forEach(note -> left.put(note.name(), note));
+        List<Header> changed = current.stream().filter(h -> !h.equals(left.remove(h.name()))).toList();
+        if (changed.isEmpty() && left.isEmpty()) return "";
+        if (changed.size() == current.size()) return indexXml(current, current.size(), null);
+        String delta = indexXml(changed, current.size(), String.join(",", left.keySet()));
+        // 大量删除时新索引反而更短。没有变化的通常轮次不必拼整本。
+        if (!left.isEmpty()) {
+            String all = indexXml(current, current.size(), null);
+            if (delta.length() >= all.length()) return all;
+        }
+        return delta;
+    }
+
+    private static String indexXml(List<Header> notes, int size, String removed) {
+        StringBuilder sb = new StringBuilder("<memory count=\"").append(size).append('/').append(SOFT_MAX).append('"');
+        if (removed != null) {
+            sb.append(" delta=\"true\"");
+            if (!removed.isEmpty()) sb.append(" removed=\"").append(removed).append('"');
+        }
+        sb.append(">\n");
         for (Header n : notes) {
             sb.append(n.name()).append(" | D").append(n.day()).append(' ').append(n.type())
                     .append(" | ").append(n.description()).append('\n');
         }
-        sb.append("</memory>");
-        return sb.toString();
+        return sb.append("</memory>").toString();
     }
 
     /** 写过几次:注入那侧用它判断要不要重贴。 */

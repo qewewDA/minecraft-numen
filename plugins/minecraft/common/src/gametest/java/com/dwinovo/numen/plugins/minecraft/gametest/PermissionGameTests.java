@@ -3,6 +3,11 @@ package com.dwinovo.numen.plugins.minecraft.gametest;
 import com.dwinovo.numen.api.entity.CompanionFactory;
 import com.dwinovo.numen.api.entity.NumenPlayer;
 import com.dwinovo.numen.api.task.TaskRecord;
+import com.dwinovo.numen.api.entity.BlockWriter;
+import com.dwinovo.numen.api.permission.Action;
+import com.dwinovo.numen.api.permission.Permission;
+import com.dwinovo.numen.plugins.minecraft.protect.ProtectedZone;
+import com.dwinovo.numen.plugins.minecraft.protect.ProtectedZoneRegistry;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -1079,5 +1084,36 @@ public class PermissionGameTests {
             CompanionFactory.despawn(level.getServer(), companion);
             leave(owner);
         });
+    }
+
+    @GameTest(template = "floor16", timeoutTicks = 100, batch = "numen_permission")
+    public static void home_and_legacy_block_tag_override_allow_preset(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        var owner = barePlayer(helper, "house_owner");
+        var her = adopted(spawnAt(helper, "house_guard", new BlockPos(3, 2, 4), false), owner);
+        storeOf(owner).preset(her.getUUID(), com.dwinovo.numen.permission.Preset.BYPASS);
+        var registry = ProtectedZoneRegistry.get(level.getServer());
+        var foot = helper.absolutePos(new BlockPos(7, 2, 7));
+        var center = foot.east(2);
+        try {
+            var trapdoor = Action.breakBlock(foot, Blocks.OAK_TRAPDOOR.defaultBlockState());
+            var verdict = Permission.judge(her, trapdoor);
+            helper.assertTrue(!verdict.allowed() && verdict.cause().contains("do_not_break"),
+                    "the data pack tag must veto breaking a trapdoor outside registered areas");
+            registry.add(ProtectedZone.Box.around(level.dimension(), center, 1, true, "gametest"));
+            var state = Blocks.RED_BED.defaultBlockState().setValue(
+                    net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING,
+                    net.minecraft.core.Direction.EAST);
+            var outside = Action.place(foot, level.getBlockState(foot), Items.RED_BED);
+            helper.assertTrue(Permission.judge(her, outside).allowed(), "the bed foot should be outside");
+            var write = her.writer().write(foot, state, new ItemStack(Items.RED_BED));
+            helper.assertTrue(write instanceof BlockWriter.Write.Refused, "the head would enter a strict area");
+            helper.assertTrue(level.getBlockState(foot).isAir() && level.getBlockState(foot.east()).isAir(),
+                    "a denied write must leave both cells untouched");
+        } finally {
+            registry.removeAt(level.dimension(), center);
+            CompanionFactory.despawn(level.getServer(), her);
+        }
+        helper.succeed();
     }
 }

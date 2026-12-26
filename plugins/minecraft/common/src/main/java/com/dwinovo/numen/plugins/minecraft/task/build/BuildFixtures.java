@@ -5,6 +5,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.material.Fluids;
 
+import java.util.function.Consumer;
+
 /**
  * 收工阶段的善后:给工地外围的水重排流体 tick。
  */
@@ -32,12 +34,52 @@ final class BuildFixtures {
                 || !(player.level() instanceof ServerLevel level)) {
             return;
         }
-        BlockPos.betweenClosedStream(siteMin.offset(-1, -1, -1), siteMax.offset(1, 1, 1))
-                .filter(pos -> pos.getX() < siteMin.getX() || pos.getX() > siteMax.getX()
-                        || pos.getY() < siteMin.getY() || pos.getY() > siteMax.getY()
-                        || pos.getZ() < siteMin.getZ() || pos.getZ() > siteMax.getZ())
-                .filter(pos -> level.isLoaded(pos) && level.getFluidState(pos).is(Fluids.WATER))
-                .forEach(pos -> level.scheduleTick(pos.immutable(), Fluids.WATER,
-                        Fluids.WATER.getTickDelay(level)));
+        forEachShellCell(siteMin, siteMax, pos -> {
+            if (level.isLoaded(pos) && level.getFluidState(pos).is(Fluids.WATER)) {
+                level.scheduleTick(pos.immutable(), Fluids.WATER, Fluids.WATER.getTickDelay(level));
+            }
+        });
+    }
+
+    /**
+     * 遍历包围盒 {@code [siteMin, siteMax]} 外围一圈的六个面(互不重叠、无重复)。
+     * 回调收到的是复用的 {@link BlockPos.MutableBlockPos},需要留存时请调用 {@code immutable()}。
+     */
+    static void forEachShellCell(BlockPos siteMin, BlockPos siteMax, Consumer<BlockPos> action) {
+        int minX = siteMin.getX();
+        int minY = siteMin.getY();
+        int minZ = siteMin.getZ();
+        int maxX = siteMax.getX();
+        int maxY = siteMax.getY();
+        int maxZ = siteMax.getZ();
+        int x0 = minX - 1;
+        int x1 = maxX + 1;
+        int y0 = minY - 1;
+        int y1 = maxY + 1;
+        int z0 = minZ - 1;
+        int z1 = maxZ + 1;
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+
+        // 底面与顶面:完整覆盖 [x0..x1] × [z0..z1]
+        for (int x = x0; x <= x1; x++) {
+            for (int z = z0; z <= z1; z++) {
+                action.accept(cursor.set(x, y0, z));
+                action.accept(cursor.set(x, y1, z));
+            }
+        }
+        // 北面与南面:Y 收窄至 [minY..maxY],避开底/顶面
+        for (int x = x0; x <= x1; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                action.accept(cursor.set(x, y, z0));
+                action.accept(cursor.set(x, y, z1));
+            }
+        }
+        // 西面与东面:Y 与 Z 均收窄至内盒范围,避开前四面
+        for (int y = minY; y <= maxY; y++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                action.accept(cursor.set(x0, y, z));
+                action.accept(cursor.set(x1, y, z));
+            }
+        }
     }
 }

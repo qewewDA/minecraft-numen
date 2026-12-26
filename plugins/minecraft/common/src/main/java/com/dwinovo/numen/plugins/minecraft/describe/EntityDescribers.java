@@ -10,6 +10,7 @@ import com.dwinovo.numen.api.sdk.Countdown;
 import com.dwinovo.numen.api.sdk.Doc;
 import com.dwinovo.numen.api.sdk.EntityLabel;
 import com.dwinovo.numen.plugins.minecraft.Constants;
+import com.dwinovo.numen.plugins.minecraft.place.WorkBlockMemory;
 import com.dwinovo.numen.plugins.minecraft.WorkProfile;
 import com.dwinovo.numen.plugins.minecraft.pathing.api.Snapshots;
 import com.dwinovo.numen.plugins.minecraft.task.chain.HostileResponse;
@@ -66,6 +67,8 @@ public final class EntityDescribers {
         numen.answer(Questions.ENTITY, "gear", Describer.of(NS, Gear.class, EntityDescribers::gear).everyTurn());
         numen.answer(Questions.ENTITY, "hostile_mobs",
                 Describer.of(NS, HostileMobs.class, EntityDescribers::hostileMobs).everyTurn());
+        numen.answer(Questions.ENTITY, "known_blocks",
+                Describer.of(NS, WorkBlockMemory.KnownStations.class, WorkBlockMemory::describe).everyTurn());
         numen.answer(Questions.ENTITY, "movement", Describer.of(NS, Movement.class, EntityDescribers::movement));
         numen.answer(Questions.ENTITY, "location", Describer.of(NS, Location.class, EntityDescribers::location));
         numen.answer(Questions.ENTITY, "experience", Describer.of(NS, Experience.class, EntityDescribers::experience));
@@ -221,7 +224,8 @@ public final class EntityDescribers {
 
     public record HostileMobs(@Doc("What your body does by itself when hostile mobs come at you, as your owner chose for "
             + "you: \"fight\" (it fights back and tells you once it is over; you are not woken meanwhile), \"flee\" (it runs "
-            + "away and tells you once it is over; if it cannot get away it fights back; you are not woken meanwhile) or "
+            + "away and tells you once it is over; if it cannot get away it fights back; you are not woken meanwhile), "
+            + "\"adaptive\" (fight, retreat at 35% health, defend if trapped) or "
             + "\"nothing\" (it does nothing by itself: every hit on you is reported to you and what to do about it is up to "
             + "you). Only you have it.") String onHostileMobs) {}
 

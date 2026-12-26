@@ -56,6 +56,9 @@ public final class PictureGate {
     /** 一张图至多这么多字节:装得下默认范围的 Look 图与压过的 1080p 截图。 */
     public static final int MAX_BYTES = 512 * 1024;
 
+    /** 单张图解码前允许的最大像素数,避免畸形图头分配数 GB 的 BufferedImage。 */
+    public static final long MAX_PIXELS = 32_000_000L;
+
     /**
      * 交来门口的一份图(选的文件、剪贴板上的)读进内存之前至多这么多字节:再大就不是聊天里发的图,不读。
      * 装得下 4K 截图在剪贴板上的位图(3840×2160×4 约 32 MB)。
@@ -89,11 +92,24 @@ public final class PictureGate {
 
     /** 一张图过门。超线的图要解码再编码,大图要几百毫秒,别在游戏线程上叫。 */
     public static Admission admit(Picture picture) {
-        return admit(picture, MAX_EDGE, MAX_BYTES);
+        return admit(picture, MAX_EDGE, MAX_BYTES, MAX_PIXELS);
+    }
+
+    /** 玩家在本机开启聊天图片压缩时，降低发送尺寸与字节上限。工具图仍走常规限制。 */
+    public static Admission admitCompact(Picture picture) {
+        return admit(picture, 1280, 256 * 1024, MAX_PIXELS);
     }
 
     /** {@link #admit(Picture)} 的本体;两条线作参数,单测拿小的线走到每一步。 */
     static Admission admit(Picture picture, int maxEdge, int maxBytes) {
+        return admit(picture, maxEdge, maxBytes, MAX_PIXELS);
+    }
+
+    /** 带像素上限的 {@link #admit(Picture)} 本体;单测拿小的像素上限验证超大像素头会被拒。 */
+    static Admission admit(Picture picture, int maxEdge, int maxBytes, long maxPixels) {
+        if (picture.data().length > MAX_INPUT_BYTES) {
+            return new Admission.Refused("the picture exceeds the encoded input limit");
+        }
         BufferedImage image;
         try (ImageInputStream in = new MemoryCacheImageInputStream(new ByteArrayInputStream(picture.data()))) {
             Iterator<ImageReader> readers = ImageIO.getImageReaders(in);
@@ -103,8 +119,16 @@ public final class PictureGate {
             ImageReader reader = readers.next();
             try {
                 reader.setInput(in, true, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width <= 0 || height <= 0) {
+                    return new Admission.Refused("the picture has invalid dimensions");
+                }
+                if ((long) width * height > maxPixels) {
+                    return new Admission.Refused("the picture has too many pixels to decode (" + width + "x" + height + ")");
+                }
                 String media = CARRIED.get(reader.getFormatName().toLowerCase(Locale.ROOT));
-                if (media != null && reader.getWidth(0) <= maxEdge && reader.getHeight(0) <= maxEdge
+                if (media != null && width <= maxEdge && height <= maxEdge
                         && picture.data().length <= maxBytes) {
                     // 媒体类型按字节里实际的格式写,不信交来的标签;字节不动
                     return new Admission.Admitted(media.equals(picture.mediaType()) ? picture : new Picture(media, picture.data()), "");
@@ -116,6 +140,9 @@ public final class PictureGate {
         } catch (IOException | RuntimeException unreadable) {
             // 解码器对坏掉的图两种异常都抛;哪一种都是"这不是一张读得出来的图"。
             return new Admission.Refused("the picture could not be read as an image: " + unreadable.getMessage());
+        }
+        if (image == null) {
+            return new Admission.Refused("the picture could not be decoded as an image");
         }
         return encode(image, maxEdge, maxBytes);
     }

@@ -32,6 +32,7 @@ public final class Segmented {
 
     /** 这几个字排成分段钮需要的宽:每格取最宽的字加内边距,再留出两头的线。 */
     public static int widthFor(List<String> labels, ToIntFunction<String> textWidth) {
+        if (labels.isEmpty()) return 0;
         int cell = labels.stream().mapToInt(textWidth).max().orElse(0) + CELL_PAD;
         return cell * labels.size() + 2;
     }
@@ -41,11 +42,13 @@ public final class Segmented {
      * {@code i} 给格数就是整个钮的右缘,相邻两个之间是一格的可点处。
      */
     public static int cellLeft(int x, int w, int cells, int i) {
+        if (cells <= 0) return x;
         return x + i * w / cells;
     }
 
     /** 横坐标 {@code mx} 落在第几格的可点处(两头以外的算两头那格)。 */
     public static int cellAt(int x, int w, int cells, double mx) {
+        if (cells <= 1) return 0;
         for (int i = cells - 1; i > 0; i--) {
             if (mx >= cellLeft(x, w, cells, i)) return i;
         }
@@ -66,6 +69,7 @@ public final class Segmented {
      */
     public static void paint(IDrawSurface s, Inks k, int[] tones, List<String> labels, int x, int y, int w, int h,
                              float knob, int hovered) {
+        if (labels.isEmpty()) return;
         float hp = s.hairline();
         float r = NumenStyle.R_CONTROL;
         int cells = labels.size();

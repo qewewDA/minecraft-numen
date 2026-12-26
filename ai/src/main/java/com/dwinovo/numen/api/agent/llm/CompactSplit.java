@@ -79,11 +79,15 @@ public final class CompactSplit {
      * 或下一条 user 的说明行,所以按原因的字数算。
      */
     public static int estimateTokens(ConvoState.Msg msg, LlmEndpoint endpoint) {
+        return estimateTokens(msg, endpoint, null);
+    }
+
+    static int estimateTokens(ConvoState.Msg msg, LlmEndpoint endpoint, ToolOutcome.Cache cache) {
         String text;
         if (msg instanceof ConvoState.Msg.User u) {
             text = u.content();
         } else if (msg instanceof ConvoState.Msg.Tool t) {
-            text = ToolOutcome.modelText(t.content());
+            text = ToolOutcome.modelText(t.content(), cache);
         } else if (msg instanceof ConvoState.Msg.Halt h) {
             text = h.reason();
         } else {
@@ -95,7 +99,7 @@ public final class CompactSplit {
             text = sb.toString();
         }
         int pictures = !endpoint.model().images() ? 0
-                : msg instanceof ConvoState.Msg.Tool t ? ToolOutcome.pictures(t.content()).size() * PICTURE_TOKENS
+                : msg instanceof ConvoState.Msg.Tool t ? ToolOutcome.pictures(t.content(), cache).size() * PICTURE_TOKENS
                 : msg instanceof ConvoState.Msg.User u ? u.pictures().size() * PICTURE_TOKENS : 0;
         return estimateText(text) + pictures + 8;
     }
@@ -113,9 +117,13 @@ public final class CompactSplit {
 
     /** 整段历史的粗略 token 数(不含系统提示/工具表的固定开销,那份由调用方加)。 */
     public static int estimateTokens(List<ConvoState.Msg> history, LlmEndpoint endpoint) {
+        return estimateTokens(history, endpoint, null);
+    }
+
+    static int estimateTokens(List<ConvoState.Msg> history, LlmEndpoint endpoint, ToolOutcome.Cache cache) {
         long sum = 0;
         for (ConvoState.Msg m : history) {
-            sum += estimateTokens(m, endpoint);
+            sum += estimateTokens(m, endpoint, cache);
         }
         return (int) Math.min(Integer.MAX_VALUE, sum);
     }

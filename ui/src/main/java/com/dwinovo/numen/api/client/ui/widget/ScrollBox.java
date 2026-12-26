@@ -91,11 +91,13 @@ public final class ScrollBox {
 
     /** 拇指:内容装不下时提示"下面还有"。在裁剪区外画。 */
     public void renderThumb(IDrawSurface s, NumenTheme.Colors c) {
-        if (max() <= 0) {
+        int m = max();
+        if (m <= 0 || contentH <= 0 || viewH <= 0) {
             return;
         }
-        int thumbH = Math.max(10, viewH * viewH / contentH);
-        int thumbY = y + (viewH - thumbH) * scrollY / max();
+        int thumbH = Math.min(viewH, Math.max(10, viewH * viewH / contentH));
+        double ratio = Math.max(0.0, Math.min(1.0, (double) scrollY / m));
+        int thumbY = y + (int) ((viewH - thumbH) * ratio);
         s.fillRect(x + w, thumbY, NumenStyle.SCROLLBAR_W, thumbH, c.divider());
     }
 

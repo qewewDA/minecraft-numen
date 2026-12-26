@@ -51,7 +51,11 @@ final class RowView implements Rows {
 
     @Override
     public int getInt(String column) {
-        return Math.toIntExact(getLong(column));
+        try {
+            return Math.toIntExact(getLong(column));
+        } catch (ArithmeticException e) {
+            throw new StoreException("Column '" + column + "' overflows int", e);
+        }
     }
 
     @Override

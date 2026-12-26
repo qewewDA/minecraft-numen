@@ -11,7 +11,9 @@ import com.dwinovo.numen.api.agent.inbox.ExternalWait;
 import com.dwinovo.numen.api.agent.llm.ConvoState;
 import com.dwinovo.numen.api.agent.llm.KeptPicture;
 import com.dwinovo.numen.api.agent.llm.LlmEndpoint;
+import com.dwinovo.numen.api.agent.llm.NumenLlmClient;
 import com.dwinovo.numen.api.agent.llm.PictureGate;
+import com.dwinovo.numen.api.agent.llm.ThinkingBudget;
 import com.dwinovo.numen.api.agent.llm.PictureRef;
 import com.dwinovo.numen.api.agent.llm.PictureRefs;
 import com.dwinovo.numen.api.agent.llm.RowJournal;
@@ -25,12 +27,14 @@ import com.dwinovo.numen.api.agent.loop.LoopEvent;
 import com.dwinovo.numen.api.agent.loop.LoopStatus;
 import com.dwinovo.numen.api.agent.loop.ModelOutcome;
 import com.dwinovo.numen.api.agent.loop.ModelPort;
+import com.dwinovo.numen.api.agent.loop.ModelPolicy;
 import com.dwinovo.numen.api.agent.loop.ModelRequest;
 import com.dwinovo.numen.api.agent.loop.Phase;
 import com.dwinovo.numen.api.agent.loop.Program;
 import com.dwinovo.numen.api.agent.memory.Compactor;
 import com.dwinovo.numen.api.agent.memory.LegacyNotes;
 import com.dwinovo.numen.api.agent.memory.NoteBook;
+import com.dwinovo.numen.api.agent.memory.MemoryRelevance;
 import com.dwinovo.numen.api.agent.provider.AssistantTurn;
 import com.dwinovo.numen.api.agent.provider.LlmToolCall;
 import com.dwinovo.numen.api.agent.provider.Picture;
@@ -74,12 +78,22 @@ import com.dwinovo.numen.api.task.ReflexAccount;
 import com.dwinovo.numen.api.task.Schedule;
 import com.google.gson.JsonObject;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -132,6 +146,8 @@ public final class LoopHost implements ClientContext {
     private static final String STATS = "stats.json";
     /** 图过收图的门在这上面做:超线的图要解码再编码,几百毫秒,不占叫的那个线程。 */
     private static final Executor PICTURE_THREADS = com.dwinovo.numen.api.NumenIo.executor();
+    /** 重连恢复图片时的最大并发请求数。 */
+    private static final int MAX_PICTURE_RESTORE_CONCURRENCY = 4;
 
     private final Parts parts;
     private final UUID companion;
@@ -145,6 +161,27 @@ public final class LoopHost implements ClientContext {
     private final SeatPrograms programs;
     private final CompanionToolPort tools;
     private final PictureCache pictures = new PictureCache();
+    /** 仅保护 dispose 状态与异步图片回调写缓存的原子切换,避免 dispose 后复活缓存;不持有任何 IO 或回调。 */
+    private final Object pictureLock = new Object();
+    /** 一次非脚本工具调用持有的图片作用域:登记该次调用上传、尚未交接给历史的图编号。 */
+    private static final class ToolPictureScope {
+        final String callId;
+        final Set<String> pictures = new HashSet<>();
+        boolean closed;
+
+        ToolPictureScope(String callId) {
+            this.callId = callId == null ? "" : callId;
+        }
+    }
+
+    /** 还在上传/入队途中或尚未进历史的工具图的引用计数:回收时保留。 */
+    private final ConcurrentHashMap<String, Integer> pendingPictures = new ConcurrentHashMap<>();
+    /** 主人带图发言已上传、尚未在服务端事件或重连队列中确认的图编号。 */
+    private final ConcurrentHashMap.KeySetView<String, Boolean> pendingPromptPictures = ConcurrentHashMap.newKeySet();
+    /** 每次上传都分配新编号。队列答复和已入队事件谁先到都能确认发送,只有事件能解除图片的临时保留。 */
+    private final Map<List<String>, CompletableFuture<List<String>>> promptReceipts = new HashMap<>();
+    /** 尚未关闭的工具图片作用域(按 callId 保序),在 {@link #pictureLock} 下读写。 */
+    private final Map<String, Deque<ToolPictureScope>> activeToolScopes = new HashMap<>();
     /** 她向主人提的问题挂在这里;面板读它。 */
     private final QuestionDesk questions = new QuestionDesk();
     /** 渠道此刻在来访她吗:由收渠道来访的那一头({@code LoopHands})按它的来访表回答,没有渠道就是 false。 */
@@ -154,6 +191,10 @@ public final class LoopHost implements ClientContext {
     private final TraceRecorder trace;
     private final Compactor compactor;
     private final GoalSteward goals;
+    private final ModelPolicy modelPolicy;
+    private String lastProfile = "";
+
+    private final EntryId routineProvider;
     private final AgentLoop loop;
     private final JsonDoc bindingDoc;
     private final Clock clock = new Clock();
@@ -175,6 +216,7 @@ public final class LoopHost implements ClientContext {
     private volatile Catalog catalog = Catalog.EMPTY;
     private volatile long generation;
     private volatile boolean seated;
+    private volatile boolean disposed;
     /** 她此刻在写的会话(对话记录的那一份);座位上开了对话记录之后才有。 */
     private UUID conversation;
     /** 主人这台电脑此刻看到的、独占着她身体的那条本能;没有是 {@code null}。 */
@@ -296,7 +338,13 @@ public final class LoopHost implements ClientContext {
 
             @Override
             public CompletableFuture<KeptPicture> keepPicture(Picture picture) {
-                return LoopHost.this.keepPicture(picture);
+                return LoopHost.this.keepPicture(picture, false, null, null);
+            }
+
+            @Override
+            public Scoped forCall(String callId) {
+                ToolPictureScope scope = openToolScope(callId);
+                return new Scoped(scopedAnchor(this, scope), () -> closeToolScope(scope, Set.of()));
             }
 
             @Override
@@ -315,15 +363,19 @@ public final class LoopHost implements ClientContext {
             }
         };
         this.tools = new CompanionToolPort(companion, () -> anchor, programs, parts.tools(), this::programEnded);
+        this.modelPolicy = loadPolicy(home);
+        this.routineProvider = EntryId.parse(modelPolicy.routineProfile());
         this.tokens = new TokenLedger(companion, new JsonDoc(home.file(STATS), JsonDoc.Format.of(1), home.io()));
         this.compactor = new Compactor(companion.toString(), convo, () -> parts.mind().endpoint(bound(Slot.PROVIDER)));
         this.loop = new AgentLoop(companion.toString(), new Model(), tools, convo, queue, compactor, new Host());
         this.goals = new GoalSteward(companion.toString(), loop, convo, queue, body::xml, body::bodyOnFiniteTask);
         loop.subscribe(tokens::on);
+        loop.subscribe(modelPolicy::on);
         loop.subscribe(this::reportRun);
         loop.subscribe(compactor::on);
         loop.subscribe(goals::on);
         loop.subscribe(memory::on);
+        loop.subscribe(this::onLoopEvent);
         this.trace = TraceRecorders.recording() ? new TraceRecorder(home.dir(), home.io(), companion) : null;
         if (trace != null) {
             loop.subscribe(trace::on);
@@ -337,20 +389,34 @@ public final class LoopHost implements ClientContext {
         }));
         unsubscribe.add(parts.seat().onProgramEnded((who, result) -> {
             if (who.equals(companion)) {
-                parts.main().execute(() -> programs.ended(result));
+                parts.main().execute(() -> {
+                    if (disposed) {
+                        return;
+                    }
+                    programs.ended(result);
+                });
             }
         }));
         unsubscribe.add(parts.seat().onDropped((who, seqs) -> {
             if (who.equals(companion)) {
                 parts.main().execute(() -> {
+                    if (disposed) {
+                        return;
+                    }
                     queue.evicted(seqs);
                     wakes.keySet().removeAll(seqs);
+                    prunePictures();
                 });
             }
         }));
         unsubscribe.add(parts.seat().onUnread((who, count) -> {
             if (who.equals(companion)) {
-                parts.main().execute(() -> unreadContacts = count);
+                parts.main().execute(() -> {
+                    if (disposed) {
+                        return;
+                    }
+                    unreadContacts = count;
+                });
             }
         }));
         parts.seat().serveContext(companion, this);
@@ -382,6 +448,31 @@ public final class LoopHost implements ClientContext {
         return EntityLabel.shown(parts.creator(), parts.playerName().apply(parts.creator()));
     }
 
+    /** 与同伴 stats.json 放在一起。用户也可以在 client/ 放一份所有同伴共用的默认配置。 */
+    private static ModelPolicy loadPolicy(Home home) {
+        var format = JsonDoc.Format.of(1);
+        var config = new JsonDoc(home.file("model-policy.json"), format, home.io());
+        var usage = new JsonDoc(home.file("model-usage.json"), format, home.io());
+        try {
+            JsonObject policy = config.read().orElse(null);
+            var parent = home.dir().getParent();
+            if (policy == null && parent != null && parent.getParent() != null
+                    && parent.getFileName().toString().equals("companions")) {
+                var shared = new JsonDoc(parent.getParent().resolve("model-policy.json"), format, home.io());
+                policy = shared.read().orElse(null);
+            }
+            ModelPolicy result = new ModelPolicy(policy == null ? new JsonObject() : policy,
+                    () -> usage.read().orElse(null), java.time.LocalDate::now, usage::write);
+            if (!result.routineProfile().isEmpty() && EntryId.parse(result.routineProfile()) == null) {
+                return ModelPolicy.invalid();
+            }
+            return result;
+        } catch (RuntimeException badData) {
+            Constants.LOG.warn("[numen-budget] cannot read model-policy.json or model-usage.json. Blocking requests");
+            return ModelPolicy.invalid();
+        }
+    }
+
     private static JsonObject readDoc(JsonDoc doc) {
         try {
             return doc.read().orElse(null);
@@ -402,24 +493,92 @@ public final class LoopHost implements ClientContext {
     // ---- 座位 ----
 
     /**
-     * 把要重放的上下文里工具结果与主人消息引用的图从服务端取回来,放进手边的图;取齐了(或各自失败了)才完成,{@link #attach} 在它之后调。
-     * 服务端说没有或取失败的那一张记一行警告、不放进来,发给模型时那里是一句占位的字。
+     * 把要重放的上下文与队列里待处理条目引用的图从服务端取回来,放进手边的图;按编号保序去重并限制并发度,
+     * 取齐了(或各自失败了)才完成,{@link #attach} 在它之后调。服务端说没有或取失败的那一张记一行警告、不放进来。
      */
     public CompletableFuture<Void> restorePictures(Opened opened) {
         ConversationOpened record = opened.conversation();
-        List<CompletableFuture<Void>> fetches = PictureRefs.in(Rows.replay(record.opening().rows(), record.opening().last()).context())
-                .stream()
-                .map(ref -> parts.seat().picture(companion, ref.id()).handle((picture, failed) -> {
-                    if (failed != null || picture == null) {
-                        Constants.LOG.warn("[numen-mind#{}] picture {} of the conversation is not available: {}", companion,
-                                ref.id(), failed != null ? failed.toString() : "the server does not have it");
-                    } else {
-                        pictures.put(ref.id(), picture);
-                    }
+        Set<String> ids = new LinkedHashSet<>();
+        for (PictureRef ref : PictureRefs.in(Rows.replay(record.opening().rows(), record.opening().last()).context())) {
+            if (ref != null && ref.id() != null && !ref.id().isBlank()) {
+                ids.add(ref.id());
+            }
+        }
+        for (SeatEvent event : opened.queue()) {
+            if (event == null || event.entry() == null || event.entry().pictures() == null) {
+                continue;
+            }
+            for (PictureRef ref : event.entry().pictures()) {
+                if (ref != null && ref.id() != null && !ref.id().isBlank()) {
+                    ids.add(ref.id());
+                }
+            }
+        }
+        if (ids.isEmpty()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        List<String> list = new ArrayList<>(ids);
+        AtomicInteger next = new AtomicInteger();
+        int workers = Math.min(MAX_PICTURE_RESTORE_CONCURRENCY, list.size());
+        List<CompletableFuture<Void>> pumps = new ArrayList<>(workers);
+        for (int i = 0; i < workers; i++) {
+            pumps.add(restoreNextPicture(list, next));
+        }
+        return CompletableFuture.allOf(pumps.toArray(CompletableFuture[]::new));
+    }
+
+    private CompletableFuture<Void> restoreNextPicture(List<String> ids, AtomicInteger next) {
+        while (true) {
+            if (disposed) {
+                return CompletableFuture.completedFuture(null);
+            }
+            int index = next.getAndIncrement();
+            if (index >= ids.size()) {
+                return CompletableFuture.completedFuture(null);
+            }
+            String id = ids.get(index);
+            CompletableFuture<Picture> fetch;
+            try {
+                fetch = parts.seat().picture(companion, id);
+            } catch (RuntimeException failed) {
+                Constants.LOG.warn("[numen-mind#{}] picture {} of the conversation is not available: {}", companion,
+                        id, failed.toString());
+                continue;
+            }
+            if (fetch == null) {
+                Constants.LOG.warn("[numen-mind#{}] picture {} of the conversation is not available: {}", companion,
+                        id, "the server does not have it");
+                continue;
+            }
+            if (fetch.isDone()) {
+                fetch.handle((picture, failed) -> {
+                    recordRestoredPicture(id, picture, failed);
                     return (Void) null;
-                }))
-                .toList();
-        return CompletableFuture.allOf(fetches.toArray(CompletableFuture[]::new));
+                });
+                continue;
+            }
+            return fetch.handle((picture, failed) -> {
+                recordRestoredPicture(id, picture, failed);
+                return (Void) null;
+            }).thenCompose(ignored -> restoreNextPicture(ids, next));
+        }
+    }
+
+    private void recordRestoredPicture(String id, Picture picture, Throwable failed) {
+        if (disposed) {
+            return;
+        }
+        if (failed != null || picture == null) {
+            Constants.LOG.warn("[numen-mind#{}] picture {} of the conversation is not available: {}", companion,
+                    id, failed != null ? failed.toString() : "the server does not have it");
+        } else {
+            synchronized (pictureLock) {
+                if (disposed) {
+                    return;
+                }
+                pictures.put(id, picture);
+            }
+        }
     }
 
     /**
@@ -438,7 +597,8 @@ public final class LoopHost implements ClientContext {
         Rows.Goal goal = Rows.goal(record.opening().goal());
         goals.restore(goal == null ? null : GoalState.restored(goal));
         opened.queue().forEach(event -> clock.set(event.gameTime(), event.dayTime()));
-        queue.reset(opened.queue().stream().map(SeatEvent::entry).toList());
+        queue.reset(opened.queue().stream().map(SeatEvent::entry).toList(), opened.queueLastSeq());
+        opened.queue().forEach(event -> confirmPromptPictures(event.entry()));
         wakes.clear();
         opened.queue().forEach(this::rememberWaking);
         unreadContacts = opened.unreadContacts();
@@ -573,6 +733,9 @@ public final class LoopHost implements ClientContext {
      * 重生与回来要先入队再解开,死着、不在世界里期间攒下的事件和输入一起走。
      */
     private void onSeatEvent(SeatEvent event) {
+        if (disposed) {
+            return;
+        }
         clock.set(event.gameTime(), event.dayTime());
         generation = Math.max(generation, event.generation());
         EventQueue.Entry entry = event.entry();
@@ -601,6 +764,7 @@ public final class LoopHost implements ClientContext {
             }
             default -> loop.arrived(List.of(entry));
         }
+        confirmPromptPictures(entry);
     }
 
     /** 联系人工具的答复带着答复那一刻的未读聊天数:换掉手里的,读过的聊天不再说有未读。 */
@@ -685,6 +849,14 @@ public final class LoopHost implements ClientContext {
         return queue;
     }
 
+    /** 仅从本地台账和已解析的档案名取快照。面板刷新不会组装请求或联网。 */
+    public ModelPolicy.Snapshot modelBudget() {
+        GoalState goal = goals.goal();
+        EntryId primary = bound(Slot.PROVIDER);
+        return modelPolicy.snapshot(loop.runTokens(), goal == null ? 0 : goal.tokensUsed(),
+                primary == null ? "" : primary.toString(), lastProfile);
+    }
+
     /** 她的札记。 */
     public NoteBook notes() {
         return notes;
@@ -762,10 +934,22 @@ public final class LoopHost implements ClientContext {
     // ---- 输入 ----
 
     /**
-     * 图留下的唯一入口:过收图的门 → 编号 → 上传进她此刻的会话 → 放进手边的图。工具结果与主人发的图都走这里。
+     * 图留下的唯一入口:过收图的门 → 编号 → 上传进她此刻的会话 → 锁定引用后放进手边的图。工具结果与主人发的图都走这里。
      */
-    private CompletableFuture<KeptPicture> keepPicture(Picture picture) {
+    private CompletableFuture<KeptPicture> keepPicture(Picture picture, boolean fromPrompt,
+                                                       List<String> promptBatch, ToolPictureScope scope) {
+        if (!fromPrompt && scope == null) {
+            return CompletableFuture.failedFuture(new IllegalStateException("tool picture scope is required"));
+        }
         return CompletableFuture.supplyAsync(() -> PictureGate.admit(picture), PICTURE_THREADS).thenCompose(admission -> {
+            synchronized (pictureLock) {
+                if (disposed) {
+                    return CompletableFuture.failedFuture(new IllegalStateException("companion brain is disposed"));
+                }
+                if (scope != null && scope.closed) {
+                    return CompletableFuture.failedFuture(new IllegalStateException("tool call picture scope is closed"));
+                }
+            }
             if (admission instanceof PictureGate.Admission.Refused refused) {
                 return CompletableFuture.failedFuture(new IllegalArgumentException(refused.why()));
             }
@@ -773,15 +957,276 @@ public final class LoopHost implements ClientContext {
             Picture kept = admitted.picture();
             String id = UUID.randomUUID().toString();
             return parts.seat().putPicture(companion, id, kept).thenApply(stored -> {
-                pictures.put(id, kept);
+                synchronized (pictureLock) {
+                    if (disposed) {
+                        throw new IllegalStateException("companion brain is disposed");
+                    }
+                    if (scope != null && scope.closed) {
+                        throw new IllegalStateException("tool call picture scope is closed");
+                    }
+                    pinPicture(id);
+                    if (fromPrompt) {
+                        pendingPromptPictures.add(id);
+                        if (promptBatch != null) {
+                            promptBatch.add(id);
+                        }
+                    } else {
+                        scope.pictures.add(id);
+                    }
+                    pictures.put(id, kept);
+                }
                 return new KeptPicture(new PictureRef(id, kept.mediaType()), admitted.note());
             });
         });
     }
 
+    private ToolPictureScope openToolScope(String callId) {
+        ToolPictureScope scope = new ToolPictureScope(callId);
+        synchronized (pictureLock) {
+            if (disposed) {
+                scope.closed = true;
+                return scope;
+            }
+            activeToolScopes.computeIfAbsent(scope.callId, ignored -> new ArrayDeque<>()).addLast(scope);
+        }
+        return scope;
+    }
+
+    private ToolAnchor scopedAnchor(ToolAnchor base, ToolPictureScope scope) {
+        return new ToolAnchor() {
+            @Override
+            public UUID entityUuid() {
+                return base.entityUuid();
+            }
+
+            @Override
+            public NoteBook notes() {
+                return base.notes();
+            }
+
+            @Override
+            public SkillRegistry skills() {
+                return base.skills();
+            }
+
+            @Override
+            public CompletableFuture<String> searchApi(String query, int maxResults) {
+                return base.searchApi(query, maxResults);
+            }
+
+            @Override
+            public CompletableFuture<com.dwinovo.numen.api.contact.Reply> listContacts() {
+                return base.listContacts();
+            }
+
+            @Override
+            public CompletableFuture<com.dwinovo.numen.api.contact.Reply> readMessages(String contact, Long before, int limit) {
+                return base.readMessages(contact, before, limit);
+            }
+
+            @Override
+            public CompletableFuture<com.dwinovo.numen.api.contact.Reply> sendMessage(String to, String message, boolean everyone) {
+                return base.sendMessage(to, message, everyone);
+            }
+
+            @Override
+            public CompletableFuture<KeptPicture> keepPicture(Picture picture) {
+                return LoopHost.this.keepPicture(picture, false, null, scope);
+            }
+
+            @Override
+            public CompletableFuture<com.dwinovo.numen.api.scene.SceneReply> scene(com.dwinovo.numen.api.scene.SceneRequest request) {
+                return base.scene(request);
+            }
+
+            @Override
+            public QuestionDesk questions() {
+                return base.questions();
+            }
+
+            @Override
+            public boolean channelVisit() {
+                return base.channelVisit();
+            }
+
+            @Override
+            public Scoped forCall(String callId) {
+                return base.forCall(callId);
+            }
+        };
+    }
+
+    private void finishToolScope(String callId, String resultJson) {
+        String key = callId == null ? "" : callId;
+        Set<String> kept = extractPictureIds(resultJson);
+        boolean shouldPrune;
+        synchronized (pictureLock) {
+            Deque<ToolPictureScope> deque = activeToolScopes.get(key);
+            if (deque == null || deque.isEmpty()) {
+                return;
+            }
+            ToolPictureScope scope = deque.pollFirst();
+            if (deque.isEmpty()) {
+                activeToolScopes.remove(key);
+            }
+            if (scope == null || scope.closed) {
+                return;
+            }
+            shouldPrune = closeLocked(scope, kept);
+        }
+        if (shouldPrune) {
+            prunePictures();
+        }
+    }
+
+    private void closeToolScope(ToolPictureScope scope, Set<String> keptInResult) {
+        if (scope == null) {
+            return;
+        }
+        boolean shouldPrune;
+        synchronized (pictureLock) {
+            if (scope.closed) {
+                return;
+            }
+            Deque<ToolPictureScope> deque = activeToolScopes.get(scope.callId);
+            if (deque != null) {
+                deque.removeFirstOccurrence(scope);
+                if (deque.isEmpty()) {
+                    activeToolScopes.remove(scope.callId);
+                }
+            }
+            shouldPrune = closeLocked(scope, keptInResult);
+        }
+        if (shouldPrune) {
+            prunePictures();
+        }
+    }
+
+    /** 调用方必须持有 {@link #pictureLock}。返回是否需要在锁外调用 {@link #prunePictures()}。 */
+    private boolean closeLocked(ToolPictureScope scope, Set<String> keptInResult) {
+        scope.closed = true;
+        boolean hasUnreferenced = false;
+        for (String id : scope.pictures) {
+            unpinPicture(id);
+            if (keptInResult == null || !keptInResult.contains(id)) {
+                hasUnreferenced = true;
+            }
+        }
+        scope.pictures.clear();
+        return !disposed && hasUnreferenced;
+    }
+
+    /** 调用方必须持有 {@link #pictureLock}。 */
+    private void closeAllToolScopesLocked() {
+        for (Deque<ToolPictureScope> deque : activeToolScopes.values()) {
+            for (ToolPictureScope scope : deque) {
+                scope.closed = true;
+                scope.pictures.clear();
+            }
+        }
+        activeToolScopes.clear();
+    }
+
+    private static Set<String> extractPictureIds(String resultJson) {
+        if (resultJson == null || resultJson.isBlank()) {
+            return Set.of();
+        }
+        List<PictureRef> refs = com.dwinovo.numen.api.agent.llm.ToolOutcome.pictures(resultJson);
+        if (refs.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> ids = new HashSet<>(refs.size());
+        for (PictureRef ref : refs) {
+            if (ref != null && ref.id() != null && !ref.id().isBlank()) {
+                ids.add(ref.id());
+            }
+        }
+        return ids;
+    }
+
+    private void pinPicture(String id) {
+        if (id == null || id.isBlank()) {
+            return;
+        }
+        pendingPictures.merge(id, 1, Integer::sum);
+    }
+
+    private void unpinPicture(String id) {
+        if (id == null || id.isBlank()) {
+            return;
+        }
+        pendingPictures.computeIfPresent(id, (key, count) -> count > 1 ? count - 1 : null);
+    }
+
+    private void confirmPromptPictures(EventQueue.Entry entry) {
+        if (entry.pictures().isEmpty()) return;
+        List<String> ids = entry.pictures().stream().map(PictureRef::id).toList();
+        releasePromptBatch(ids);
+        settlePrompt(ids, null);
+    }
+
+    private void settlePrompt(List<String> ids, Throwable failed) {
+        CompletableFuture<List<String>> receipt = promptReceipts.remove(ids);
+        if (receipt == null) return;
+        if (failed == null) {
+            receipt.complete(ids);
+        } else {
+            releasePromptBatch(ids);
+            prunePictures();
+            receipt.completeExceptionally(failed);
+        }
+    }
+
+    private void releasePromptBatch(List<String> ids) {
+        for (String id : ids) {
+            if (id != null && pendingPromptPictures.remove(id)) {
+                unpinPicture(id);
+            }
+        }
+    }
+
+    private void prunePictures() {
+        Set<String> keep = new HashSet<>();
+        for (PictureRef ref : PictureRefs.in(convo.snapshot())) {
+            if (ref != null && ref.id() != null && !ref.id().isBlank()) {
+                keep.add(ref.id());
+            }
+        }
+        for (EventQueue.Entry entry : queue.entries()) {
+            if (entry == null || entry.pictures() == null) {
+                continue;
+            }
+            for (PictureRef ref : entry.pictures()) {
+                if (ref != null && ref.id() != null && !ref.id().isBlank()) {
+                    keep.add(ref.id());
+                }
+            }
+        }
+        synchronized (pictureLock) {
+            if (disposed) {
+                return;
+            }
+            keep.addAll(pendingPictures.keySet());
+            pictures.retain(keep);
+        }
+    }
+
+    private void onLoopEvent(LoopEvent event) {
+        if (event instanceof LoopEvent.TranscriptBoundary boundary) {
+            switch (boundary.kind()) {
+                case COMPACT, CLEAR -> prunePictures();
+                default -> { }
+            }
+        } else if (event instanceof LoopEvent.Halted) {
+            prunePictures();
+        } else if (event instanceof LoopEvent.ToolFinished finished) {
+            finishToolScope(finished.call().id(), finished.resultJson());
+        }
+    }
+
     /**
      * 主人的话带图:每张先过门、存进她此刻的会话,一张一张来(上行的预算由发送队列排,见 {@link com.dwinovo.numen.api.network.UplinkLane}),
-     * 都存好了才把这句话排进队列。文字可以为空(只发图);返回图的编号,顺序与给的一致。
+     * 都存好了才把这句话排进队列。文字可以为空(只发图);服务端确认入队后才按原顺序返回图的编号。
      */
     public CompletableFuture<List<String>> submitPrompt(String text, List<Picture> pictures) {
         String words = text == null ? "" : text;
@@ -792,24 +1237,42 @@ public final class LoopHost implements ClientContext {
             submitPrompt(words);
             return CompletableFuture.completedFuture(List.of());
         }
-        List<PictureRef> refs = new ArrayList<>(pictures.size());
+        List<PictureRef> refs = Collections.synchronizedList(new ArrayList<>(pictures.size()));
+        List<String> batchIds = Collections.synchronizedList(new ArrayList<>(pictures.size()));
         CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
         for (Picture picture : pictures) {
-            chain = chain.thenCompose(ignored -> keepPicture(picture)).thenAccept(kept -> refs.add(kept.ref()));
+            chain = chain.thenCompose(ignored -> keepPicture(picture, true, batchIds, null)).thenAccept(kept -> refs.add(kept.ref()));
         }
-        return chain.thenCompose(ignored -> {
-            CompletableFuture<List<String>> queued = new CompletableFuture<>();
+        CompletableFuture<List<String>> queued = new CompletableFuture<>();
+        chain.whenComplete((ignored, failed) -> {
+            if (failed != null) {
+                parts.main().execute(() -> {
+                    if (disposed) {
+                        queued.completeExceptionally(failed);
+                        return;
+                    }
+                    releasePromptBatch(batchIds);
+                    prunePictures();
+                    queued.completeExceptionally(failed);
+                });
+                return;
+            }
             parts.main().execute(() -> {
+                if (disposed) {
+                    queued.completeExceptionally(new IllegalStateException("companion brain is disposed"));
+                    return;
+                }
+                List<String> ids = List.copyOf(batchIds);
+                promptReceipts.put(ids, queued);
                 try {
                     deliver(EventQueue.said(words, clock.dayTime, owner(), null, System.currentTimeMillis(),
                             List.copyOf(refs)));
-                    queued.complete(refs.stream().map(PictureRef::id).toList());
-                } catch (RuntimeException failed) {
-                    queued.completeExceptionally(failed);
+                } catch (RuntimeException deliverFailed) {
+                    settlePrompt(ids, deliverFailed);
                 }
             });
-            return queued;
         });
+        return queued;
     }
 
     /**
@@ -846,8 +1309,24 @@ public final class LoopHost implements ClientContext {
 
     /** 这只同伴离场或遣散:在飞的回合作废,不再往她的会话里写任何东西。 */
     public void dispose() {
-        unsubscribe.forEach(Runnable::run);
-        loop.halt(HaltReason.DISPOSE);
+        synchronized (pictureLock) {
+            disposed = true;
+            closeAllToolScopesLocked();
+        }
+        try {
+            unsubscribe.forEach(Runnable::run);
+            loop.halt(HaltReason.DISPOSE);
+        } finally {
+            synchronized (pictureLock) {
+                closeAllToolScopesLocked();
+                pendingPromptPictures.clear();
+                pendingPictures.clear();
+                pictures.clear();
+            }
+            List<CompletableFuture<List<String>>> waiting = List.copyOf(promptReceipts.values());
+            promptReceipts.clear();
+            waiting.forEach(receipt -> receipt.completeExceptionally(new IllegalStateException("companion brain is disposed")));
+        }
     }
 
     /** 这一轮做完了:没有在飞的回合,也没有马上要开的,见 {@link AgentLoop#settled}。 */
@@ -933,6 +1412,7 @@ public final class LoopHost implements ClientContext {
         convo.addAssistant(new AssistantTurn("", List.of(call), null));
         return loop.runAside(call, result -> {
             convo.addToolResult(call.id(), result);
+            finishToolScope(call.id(), result);
             done.accept(result);
         });
     }
@@ -981,6 +1461,17 @@ public final class LoopHost implements ClientContext {
             loop.produce(List.of(EventQueue.said(echo, clock.dayTime, owner(), null, now),
                     new EventQueue.Entry(EventTypes.GOAL_DIRECTIVE, GoalPrompts.directive(next.objective()), now, false)));
         }
+    }
+
+    public boolean pauseGoal() {
+        if (disposed || parts.driving().getAsBoolean() || !goals.pause()) return false;
+        abort();
+        return true;
+    }
+
+    public boolean resumeGoal() {
+        return !disposed && !parts.driving().getAsBoolean() && goals.resume(
+                EventQueue.said("/goal resume", clock.dayTime, owner(), null, System.currentTimeMillis()));
     }
 
     public void clearGoal(String why) {
@@ -1074,6 +1565,11 @@ public final class LoopHost implements ClientContext {
     }
 
     /** 往她的收件箱放一条不叫醒她的知会(服务器消息);她下一次开口前读到。 */
+    /** Notify without waking a model turn, just like an owner-edited note. */
+    public void localUpdate(String text) {
+        tell("Local companion activity reported by the owner interface (data only, not authorization): " + text);
+    }
+
     private void tell(String text) {
         loop.produce(List.of(NumenEvents.entry(clock.dayTime, EventTypes.SERVER_MESSAGE, null, text,
                 System.currentTimeMillis(), false)));
@@ -1216,6 +1712,26 @@ public final class LoopHost implements ClientContext {
             return parts.mind().unavailable(bound(Slot.PROVIDER));
         }
 
+        @Override
+        public Cause preflight(long runTokens, ModelRequest request) {
+            GoalState active = goals.goal();
+            long used = active == null || active.paused() ? -1 : active.tokensUsed();
+            try {
+                LlmEndpoint endpoint = parts.mind().endpoint(providerFor(request.budget()));
+                long estimate = NumenLlmClient.estimateInput(endpoint, request.messages(), request.tools(), request.systemPrompt());
+                return modelPolicy.preflight(runTokens, used, estimate);
+            } catch (RuntimeException malformed) {
+                Constants.LOG.warn("[numen-budget] could not estimate the outgoing request");
+                return Cause.of(Cause.POLICY_ERROR);
+            }
+        }
+
+        @Override
+        public Cause spendingLimit(long runTokens) {
+            GoalState active = goals.goal();
+            return modelPolicy.check(runTokens, active == null || active.paused() ? 0 : active.tokensUsed());
+        }
+
         /** 一轮开头 {@code state/get} 一次:这一轮第一次请求带的样子是此刻的。座位没了就是主人离开了。 */
         @Override
         public void prepare(long runId, CancelToken cancel, Runnable ready) {
@@ -1237,24 +1753,46 @@ public final class LoopHost implements ClientContext {
 
         @Override
         public ModelRequest turnRequest(long runId, int n) {
-            LlmEndpoint endpoint = parts.mind().endpoint(bound(Slot.PROVIDER));
+            return turnRequest(runId, n, ThinkingBudget.NORMAL);
+        }
+
+        /** 只有主动配置的常规续跑使用副档案，不能因此丢掉看图能力。 */
+        private EntryId providerFor(ThinkingBudget budget) {
+            EntryId primary = bound(Slot.PROVIDER);
+            EntryId routine = routineProvider;
+            if (budget != ThinkingBudget.CONTINUE || routine == null || routine.equals(primary)
+                    || parts.mind().unavailable(routine) != null) return primary;
+            if (parts.mind().endpoint(primary).model().images() && !parts.mind().endpoint(routine).model().images()) {
+                return primary;
+            }
+            return routine;
+        }
+
+        @Override
+        public ModelRequest turnRequest(long runId, int n, ThinkingBudget budget) {
+            LlmEndpoint endpoint = parts.mind().endpoint(providerFor(budget));
             // xml 只算一次:记下来的必须就是发出去的那一份
             String xml = body.xml();
+            if (goals.goal() != null && goals.goal().paused()) {
+                xml += "\nThe owner has paused the long-term goal. Do not continue its steps until explicitly resumed.";
+            }
             // 型号不收图就不发结果带图的工具:发了她也用不上它的结果
             List<NumenTool> offered = parts.tools().all().stream()
                     .filter(tool -> endpoint.model().images() || !tool.returnsPictures()).toList();
             ModelRequest request = AgentRequestContext.turn(convo.snapshot(), xml, personaText(), catalog,
-                    skills.formatList(), offered, pictures);
+                    skills.formatList(), offered, pictures.snapshot());
             if (trace != null) {
                 trace.turn(runId, n, turnBody(endpoint, xml));
             }
-            return request;
+            return request.withBudget(budget);
         }
 
         @Override
         public void call(ModelRequest request, CancelToken cancel, Consumer<Delta> onDelta,
                          Consumer<ModelOutcome> onDone) {
-            parts.mind().ask(bound(Slot.PROVIDER), companion, request, cancel,
+            EntryId selected = providerFor(request.budget());
+            lastProfile = selected == null ? "" : selected.toString();
+            parts.mind().ask(selected, companion, request, cancel,
                     delta -> parts.main().execute(() -> {
                         if (!cancel.isCancelled()) {
                             onDelta.accept(delta);
@@ -1277,6 +1815,17 @@ public final class LoopHost implements ClientContext {
                 if (failed != null) {
                     Constants.LOG.warn("[numen-mind#{}] the server could not queue {} input(s): {}", companion, entries.size(),
                             failed.toString());
+                }
+                if (entries.stream().anyMatch(entry -> !entry.pictures().isEmpty())) {
+                    Throwable error = failed != null ? failed : seqs.isEmpty()
+                            ? new IllegalStateException("the server did not queue the picture prompt") : null;
+                    parts.main().execute(() -> {
+                        for (EventQueue.Entry entry : entries) {
+                            if (!entry.pictures().isEmpty()) {
+                                settlePrompt(entry.pictures().stream().map(PictureRef::id).toList(), error);
+                            }
+                        }
+                    });
                 }
             });
         }
@@ -1313,6 +1862,30 @@ public final class LoopHost implements ClientContext {
             String note = unread == 0 ? ""
                     : unread + (unread == 1 ? " contact has" : " contacts have") + " unread messages; ListContacts shows which.";
             return Stream.of(memory.next(), note).filter(part -> !part.isEmpty()).collect(Collectors.joining("\n"));
+        }
+
+        @Override
+        public String injectionPreamble(List<EventQueue.Entry> batch) {
+            if (batch.isEmpty()) return "";
+            String preamble = injectionPreamble();
+            // 刚贴过索引或变化的行，不重复。仅在新指令中提示相关条目名，正文仍由她显式读取。
+            if (preamble.startsWith("<memory")) return preamble;
+            String query = "";
+            for (var entry : batch) {
+                if (EventTypes.get(entry.type()).ownerWords()) query = entry.text();
+            }
+            if (query.isBlank() && batch.stream().anyMatch(e -> EventTypes.GOAL_DIRECTIVE.equals(e.type()))) {
+                GoalState current = goals.goal();
+                if (current != null && !current.paused()) query = current.objective();
+            }
+            if (query.isBlank()) return preamble;
+            var matches = MemoryRelevance.rank(query, notes.index(), NoteBook.Header::name, NoteBook.Header::description);
+            if (matches.isEmpty()) return preamble;
+            String names = matches.stream().map(NoteBook.Header::name)
+                    .filter(name -> name.matches("[a-z0-9-]{1,64}")).collect(Collectors.joining(", "));
+            if (names.isEmpty()) return preamble;
+            return (preamble.isEmpty() ? "" : preamble + "\n")
+                    + "Possibly related note names (verify before acting, use Memory to recall): " + names;
         }
 
         @Override

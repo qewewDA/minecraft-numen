@@ -506,8 +506,12 @@ public final class LibraryDesk {
             case LIST:
                 return null;
             case PUT:
-                if (body.has("initiative")) {
-                    sources.prefs().setInitiative(body.get("initiative").getAsInt());
+                if (body != null && body.has("initiative")) {
+                    Integer initiative = integer(body, "initiative");
+                    if (initiative == null) {
+                        return "initiative must be an integer";
+                    }
+                    sources.prefs().setInitiative(initiative);
                 }
                 return null;
             default:
@@ -594,22 +598,62 @@ public final class LibraryDesk {
         if (mode == null) {
             return NOT_CONNECTED;
         }
+        if (body == null) {
+            return null;
+        }
         var cfg = mode.config();
-        if (body.has("host") || body.has("port") || body.has("callTimeoutSeconds") || body.has("hiddenTools")) {
-            List<String> hidden = new ArrayList<>(cfg.hiddenTools());
-            if (body.get("hiddenTools") instanceof JsonArray names) {
-                hidden.clear();
-                names.forEach(n -> hidden.add(n.getAsString()));
+        Boolean enabled = null;
+        if (body.has("enabled")) {
+            enabled = bool(body, "enabled");
+            if (enabled == null) {
+                return "enabled must be a boolean";
             }
-            String host = string(body, "host") == null ? cfg.host() : string(body, "host");
-            int port = body.has("port") ? body.get("port").getAsInt() : cfg.port();
-            int timeout = body.has("callTimeoutSeconds") ? body.get("callTimeoutSeconds").getAsInt()
-                    : cfg.callTimeoutSeconds();
+        }
+        boolean hasSettings = body.has("host") || body.has("port") || body.has("callTimeoutSeconds")
+                || body.has("hiddenTools");
+        if (hasSettings) {
+            List<String> hidden = new ArrayList<>(cfg.hiddenTools());
+            if (body.has("hiddenTools")) {
+                if (!(body.get("hiddenTools") instanceof JsonArray names)) {
+                    return "hiddenTools must be an array of strings";
+                }
+                hidden.clear();
+                for (JsonElement n : names) {
+                    if (n == null || !n.isJsonPrimitive() || !n.getAsJsonPrimitive().isString()) {
+                        return "hiddenTools entries must be strings";
+                    }
+                    hidden.add(n.getAsString());
+                }
+            }
+            String host = cfg.host();
+            if (body.has("host")) {
+                JsonElement h = body.get("host");
+                if (h == null || !h.isJsonPrimitive() || !h.getAsJsonPrimitive().isString()) {
+                    return "host must be a string";
+                }
+                host = h.getAsString();
+            }
+            int port = cfg.port();
+            if (body.has("port")) {
+                Integer parsedPort = integer(body, "port");
+                if (parsedPort == null) {
+                    return "port must be an integer";
+                }
+                port = parsedPort;
+            }
+            int timeout = cfg.callTimeoutSeconds();
+            if (body.has("callTimeoutSeconds")) {
+                Integer parsedTimeout = integer(body, "callTimeoutSeconds");
+                if (parsedTimeout == null) {
+                    return "callTimeoutSeconds must be an integer";
+                }
+                timeout = parsedTimeout;
+            }
             if (!mode.applySettings(host, port, Math.max(1, timeout), hidden)) {
                 return mode.lastError();
             }
         }
-        if (body.has("enabled") && !mode.setEnabled(body.get("enabled").getAsBoolean())) {
+        if (enabled != null && !mode.setEnabled(enabled)) {
             return mode.lastError();
         }
         return null;
@@ -734,5 +778,22 @@ public final class LibraryDesk {
     private static String string(JsonObject o, String key) {
         JsonElement e = o == null ? null : o.get(key);
         return e != null && e.isJsonPrimitive() ? e.getAsString() : null;
+    }
+
+    private static Integer integer(JsonObject o, String key) {
+        JsonElement e = o == null ? null : o.get(key);
+        if (e == null || !e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) {
+            return null;
+        }
+        try {
+            return e.getAsBigDecimal().intValueExact();
+        } catch (NumberFormatException | ArithmeticException ex) {
+            return null;
+        }
+    }
+
+    private static Boolean bool(JsonObject o, String key) {
+        JsonElement e = o == null ? null : o.get(key);
+        return e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isBoolean() ? e.getAsBoolean() : null;
     }
 }

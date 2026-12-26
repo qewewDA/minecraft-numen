@@ -5,6 +5,7 @@ import com.dwinovo.numen.mcp.protocol.McpMethods;
 import com.dwinovo.numen.mcp.protocol.ProtocolVersion;
 import com.dwinovo.numen.mcp.rpc.RpcException;
 import com.dwinovo.numen.mcp.rpc.RpcMessage;
+import com.dwinovo.numen.mcp.rpc.RpcPeer;
 import com.dwinovo.numen.mcp.rpc.Sse;
 import com.google.gson.JsonPrimitive;
 import org.slf4j.Logger;
@@ -27,6 +28,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -52,6 +55,12 @@ public final class HttpClientTransport implements ClientTransport {
     private static final int MAX_AUTH_REMEDIES = 2;
     /** 流断了、服务端没说隔多久时,隔这么久再接。 */
     private static final long DEFAULT_RETRY_MS = 1000;
+    /** JSON 响应体上限:4 MiB。 */
+    static final int MAX_JSON_BYTES = 4 << 20;
+    /** SSE 连续无进展重连上限。 */
+    static final int MAX_CONSECUTIVE_RETRIES = 5;
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration CANCEL_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(5);
 
     /** 请求带什么授权头、被拒了怎么补救。 */
@@ -127,10 +136,11 @@ public final class HttpClientTransport implements ClientTransport {
 
     /** 送一条消息并读它的答复。{@code awaiting}:这是个请求,答复要等到。 */
     private void post(RpcMessage message, JsonPrimitive awaiting) throws IOException {
-        HttpResponse<InputStream> response = exchange(() -> request()
+        Duration timeout = isCancelledNotification(message) ? CANCEL_TIMEOUT : REQUEST_TIMEOUT;
+        HttpResponse<InputStream> response = exchange(() -> request(timeout)
                 .header("Accept", "application/json, text/event-stream")
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(message.encode(), StandardCharsets.UTF_8)));
+                .POST(HttpRequest.BodyPublishers.ofString(message.encode(), StandardCharsets.UTF_8)), timeout);
         int status = response.statusCode();
         if (status == 202) {
             response.body().close();
@@ -156,8 +166,12 @@ public final class HttpClientTransport implements ClientTransport {
             read(response.body(), awaiting, null, -1);
         } else if (type.startsWith("application/json")) {
             String body;
-            try (InputStream in = response.body()) {
-                body = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            InputStream in = response.body();
+            streams.add(in);
+            try (in) {
+                body = new String(readBounded(in, MAX_JSON_BYTES), StandardCharsets.UTF_8);
+            } finally {
+                streams.remove(in);
             }
             if (!body.isBlank()) {
                 try {
@@ -179,8 +193,10 @@ public final class HttpClientTransport implements ClientTransport {
     private void read(InputStream body, JsonPrimitive awaiting, String lastEventId, long retry) throws IOException {
         int session = generation.get();
         InputStream current = body;
+        int noProgressRetries = 0;
         while (true) {
             boolean answered = false;
+            boolean progressed = false;
             streams.add(current);
             try (Sse.Reader reader = new Sse.Reader(current)) {
                 try {
@@ -190,6 +206,7 @@ public final class HttpClientTransport implements ClientTransport {
                         if (message == null) {
                             continue;
                         }
+                        progressed = true;
                         if (awaiting != null && message instanceof RpcMessage.Response r && awaiting.equals(r.id())) {
                             answered = true;
                         }
@@ -212,7 +229,18 @@ public final class HttpClientTransport implements ClientTransport {
                 }
                 return;
             }
+            if (progressed) {
+                noProgressRetries = 0;
+            } else if (++noProgressRetries > MAX_CONSECUTIVE_RETRIES) {
+                if (awaiting != null) {
+                    throw new IOException("the stream failed to make progress after " + MAX_CONSECUTIVE_RETRIES + " retries");
+                }
+                return;
+            }
             pause(retry);
+            if (closed || generation.get() != session) {
+                return;
+            }
             current = resume(lastEventId);
             if (current == null) {
                 if (awaiting != null) {
@@ -259,13 +287,16 @@ public final class HttpClientTransport implements ClientTransport {
         InputStream body = first;
         String lastEventId = null;
         long retry = -1;
+        int noProgressRetries = 0;
         while (body != null) {
+            boolean progressed = false;
             streams.add(body);
             try (Sse.Reader reader = new Sse.Reader(body)) {
                 Sse.Event event;
                 while ((event = reader.next()) != null) {
                     RpcMessage message = decode(event.data());
                     if (message != null) {
+                        progressed = true;
                         inbound.message(message);
                     }
                 }
@@ -279,9 +310,19 @@ public final class HttpClientTransport implements ClientTransport {
             if (closed || generation.get() != session) {
                 return;
             }
+            if (progressed) {
+                noProgressRetries = 0;
+            } else if (++noProgressRetries > MAX_CONSECUTIVE_RETRIES) {
+                LOG.warn("[numen-mcp-client] stopping listening stream from {} after {} retries without progress",
+                        endpoint, MAX_CONSECUTIVE_RETRIES);
+                return;
+            }
             body = null;
             try {
                 pause(retry);
+                if (closed || generation.get() != session) {
+                    return;
+                }
                 String resumeFrom = lastEventId;
                 HttpResponse<InputStream> response = exchange(() -> {
                     HttpRequest.Builder b = request().header("Accept", "text/event-stream").GET();
@@ -329,9 +370,13 @@ public final class HttpClientTransport implements ClientTransport {
 
     // ---- 零件 ----
 
-    /** 一个请求的公共部分:端点、会话号、版本头、授权头。 */
+    /** 一个请求的公共部分:端点、超时、会话号、版本头、授权头。 */
     private HttpRequest.Builder request() {
-        HttpRequest.Builder b = HttpRequest.newBuilder(endpoint);
+        return request(REQUEST_TIMEOUT);
+    }
+
+    private HttpRequest.Builder request(Duration timeout) {
+        HttpRequest.Builder b = HttpRequest.newBuilder(endpoint).timeout(timeout);
         String session = sessionId;
         if (session != null) {
             b.header("Mcp-Session-Id", session);
@@ -344,6 +389,10 @@ public final class HttpClientTransport implements ClientTransport {
         return b;
     }
 
+    private static boolean isCancelledNotification(RpcMessage message) {
+        return message instanceof RpcMessage.Notification n && RpcPeer.CANCELLED.equals(n.method());
+    }
+
     @FunctionalInterface
     private interface RequestFactory {
         HttpRequest.Builder build();
@@ -351,8 +400,13 @@ public final class HttpClientTransport implements ClientTransport {
 
     /** 发一个 HTTP 请求;401/403 交给授权补救,补救成了照新的授权头重发。 */
     private HttpResponse<InputStream> exchange(RequestFactory factory) throws IOException {
+        return exchange(factory, REQUEST_TIMEOUT);
+    }
+
+    private HttpResponse<InputStream> exchange(RequestFactory factory, Duration timeout) throws IOException {
+        Duration waitTimeout = timeout.equals(CANCEL_TIMEOUT) ? CANCEL_TIMEOUT : timeout.plusSeconds(5);
         for (int remedies = 0; ; remedies++) {
-            HttpResponse<InputStream> response = send(factory.build().build());
+            HttpResponse<InputStream> response = send(factory.build().build(), waitTimeout);
             int status = response.statusCode();
             if (status != 401 && status != 403) {
                 return response;
@@ -374,14 +428,17 @@ public final class HttpClientTransport implements ClientTransport {
     }
 
     /** 发出去、等到答复头。登记在 {@link #exchanges} 里,关的时候撤掉;关了之后发的当场撤掉。 */
-    private HttpResponse<InputStream> send(HttpRequest request) throws IOException {
+    private HttpResponse<InputStream> send(HttpRequest request, Duration waitTimeout) throws IOException {
         CompletableFuture<HttpResponse<InputStream>> pending = http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
         exchanges.add(pending);
         try {
             if (closed) {
                 pending.cancel(true);
             }
-            return pending.get();
+            return pending.get(waitTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timedOut) {
+            pending.cancel(true);
+            throw new IOException("timed out waiting for response from " + endpoint, timedOut);
         } catch (InterruptedException interrupted) {
             pending.cancel(true);
             Thread.currentThread().interrupt();
@@ -403,12 +460,24 @@ public final class HttpClientTransport implements ClientTransport {
         }
     }
 
-    private static IOException failure(HttpResponse<InputStream> response) throws IOException {
+    private IOException failure(HttpResponse<InputStream> response) throws IOException {
         String body;
-        try (InputStream in = response.body()) {
+        InputStream in = response.body();
+        streams.add(in);
+        try (in) {
             body = new String(in.readNBytes(512), StandardCharsets.UTF_8).strip();
+        } finally {
+            streams.remove(in);
         }
         return new IOException("HTTP " + response.statusCode() + (body.isEmpty() ? "" : ": " + body));
+    }
+
+    private static byte[] readBounded(InputStream in, int maxBytes) throws IOException {
+        byte[] out = in.readNBytes(maxBytes + 1);
+        if (out.length > maxBytes) {
+            throw new IOException("HTTP response body exceeds maximum size of " + maxBytes + " bytes");
+        }
+        return out;
     }
 
     private RpcMessage decode(String data) {
@@ -421,8 +490,9 @@ public final class HttpClientTransport implements ClientTransport {
     }
 
     private static void pause(long retryMs) throws InterruptedIOException {
+        long delay = retryMs >= 0 ? Math.min(retryMs, Sse.MAX_RETRY_MS) : DEFAULT_RETRY_MS;
         try {
-            Thread.sleep(retryMs >= 0 ? retryMs : DEFAULT_RETRY_MS);
+            Thread.sleep(delay);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("interrupted while waiting to reconnect");

@@ -10,6 +10,11 @@ import com.dwinovo.numen.plugins.minecraft.act.Interaction;
 import com.dwinovo.numen.plugins.minecraft.task.base.AbstractCompanionTask;
 import com.dwinovo.numen.plugins.minecraft.task.base.Precondition;
 
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.MilkBucketItem;
+import net.minecraft.world.item.PotionItem;
+import net.minecraft.world.item.UseAnim;
+
 import java.util.List;
 
 /**
@@ -56,10 +61,20 @@ public final class EatCompanionTask extends AbstractCompanionTask<EatItemTaskRec
             return new Precondition.Failure("no " + label + " in inventory to eat", FailureType.NO_MATERIAL);
         }
         // Native "is this consumable?" — covers food, potions, milk, and modded consumables alike.
-        if (!item.isEdible()) {
+        if (!isConsumable(item)) {
             return new Precondition.Failure(label + " can't be eaten or drunk", FailureType.UNKNOWN);
         }
         return null;
+    }
+
+    static boolean isDrink(Item item) {
+        return item instanceof PotionItem
+                || item instanceof MilkBucketItem
+                || item.getUseAnimation(item.getDefaultInstance()) == UseAnim.DRINK;
+    }
+
+    static boolean isConsumable(Item item) {
+        return item.isEdible() || isDrink(item);
     }
 
     @Override
@@ -90,14 +105,19 @@ public final class EatCompanionTask extends AbstractCompanionTask<EatItemTaskRec
      *  otherwise the body declined to eat (typically already full) — say so rather than claim success. */
     private TaskState finish() {
         int now = PlayerInv.count(player.getInventory(), r.which.item());
+        boolean drink = isDrink(r.which.item());
         if (now >= beforeCount) {
-            fail("didn't eat " + r.label + " — already full (hunger " + beforeFood + "/20). Kept it.",
-                    FailureType.UNKNOWN);
+            if (drink && !r.which.item().isEdible()) {
+                fail("didn't drink " + r.label + ". Kept it.", FailureType.UNKNOWN);
+            } else {
+                fail("didn't eat " + r.label + " — already full (hunger " + beforeFood + "/20). Kept it.",
+                        FailureType.UNKNOWN);
+            }
             return TaskState.FAILED;
         }
         int foodGain = player.getFoodData().getFoodLevel() - beforeFood;
         float healed = player.getHealth() - beforeHp;
-        doneMessage = "ate " + r.label + " — hunger " + player.getFoodData().getFoodLevel() + "/20"
+        doneMessage = (drink ? "drank " : "ate ") + r.label + " — hunger " + player.getFoodData().getFoodLevel() + "/20"
                 + (foodGain > 0 ? " (+" + foodGain + ")" : "")
                 + (healed > 0.0f ? ", HP " + fmt(player.getHealth()) + " (+" + fmt(healed) + ")" : "");
         return TaskState.SUCCESS;

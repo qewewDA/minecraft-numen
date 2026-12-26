@@ -128,6 +128,13 @@ class MarkdownTest {
         assertEquals("a <b>c</b>", plain(runs("a <b>c</b>")));
     }
 
+    @Test
+    void standaloneCarriageReturnsDoNotCrashSourceSpanLookup() {
+        Doc doc = Markdown.parse("> line1\r> line2\r\r---\r<div>x</div>");
+        assertEquals(List.of("> line1", "> line2", "---", "<div>x</div>"),
+                doc.blocks().stream().map(b -> plain(((Para) b).runs())).toList());
+    }
+
     private static String plain(List<Run> runs) {
         StringBuilder sb = new StringBuilder();
         for (Run r : runs) sb.append(r.text());

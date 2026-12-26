@@ -10,6 +10,7 @@ import dev.ftb.mods.ftbquests.quest.QuestObjectBase;
 import dev.ftb.mods.ftbquests.quest.ServerQuestFile;
 import dev.ftb.mods.ftbquests.quest.TeamData;
 import dev.ftb.mods.ftbquests.quest.task.Task;
+import dev.ftb.mods.ftbteams.api.FTBTeamsAPI;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,6 +36,10 @@ final class QuestSubmit {
 
     static FtbqApi.Submitted submit(NumenPlayer her, String asked) {
         ServerQuestFile file = ServerQuestFile.INSTANCE;
+        if (file == null || !FTBTeamsAPI.api().isManagerLoaded()) {
+            throw new ApiError(ErrorKind.FAILED, "FTB Quests has not loaded on the server yet, so nothing can be "
+                    + "handed in.", null);
+        }
         Quest quest = file.getQuest(QuestObjectBase.parseCodeString(asked));
         if (quest == null) {
             throw new ApiError(ErrorKind.NOT_FOUND, "No quest has the id \"" + asked + "\"; use the id that "
@@ -72,6 +77,9 @@ final class QuestSubmit {
                 toHandIn.add(task);
             } else {
                 skipped.add(new FtbqApi.QuestTask(QuestNames.of(task), false, Optional.empty(), role));
+                if (quest.getRequireSequentialTasks()) {
+                    break;
+                }
             }
         }
         if (toHandIn.isEmpty()) {

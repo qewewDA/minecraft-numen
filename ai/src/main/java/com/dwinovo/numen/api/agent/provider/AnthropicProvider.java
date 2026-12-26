@@ -8,6 +8,7 @@ import com.google.gson.JsonParser;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -42,9 +43,12 @@ public final class AnthropicProvider implements LlmProvider {
 
     /** 思考块签名在 extras 里的落位(回传重建思考块时取用)。 */
     public static final String SIGNATURE_KEY = "anthropic_thinking_signature";
+    /** 多个思考块的原文配对列表(数组,每项 {@code {type:"thinking", thinking, signature}});单块沿用 {@value #SIGNATURE_KEY}。 */
+    public static final String THINKING_BLOCKS_KEY = "anthropic_thinking_blocks";
 
     /** 无思考时的输出上限;开思考后在此之上再加预算(预算必须小于 max_tokens)。 */
     private static final int BASE_MAX_TOKENS = 8192;
+    private static final int MIN_THINKING_BUDGET = 1024;
     private static final String API_VERSION = "2023-06-01";
 
     private final AnthropicCompat compat;
@@ -124,14 +128,28 @@ public final class AnthropicProvider implements LlmProvider {
     private JsonObject assistantMessage(AssistantTurn turn) {
         JsonArray blocks = new JsonArray();
         // 思考块必须带签名回传,缺签名的思考块会被拒收——没有签名就整块不发。
-        String signature = turn.extras().has(SIGNATURE_KEY)
-                ? turn.extras().get(SIGNATURE_KEY).getAsString() : "";
-        if (turn.hasReasoning() && !signature.isEmpty()) {
-            JsonObject thinking = new JsonObject();
-            thinking.addProperty("type", "thinking");
-            thinking.addProperty("thinking", turn.reasoning());
-            thinking.addProperty("signature", signature);
-            blocks.add(thinking);
+        JsonElement multi = turn.extras().get(THINKING_BLOCKS_KEY);
+        if (multi != null && multi.isJsonArray()) {
+            for (JsonElement el : multi.getAsJsonArray()) {
+                if (!el.isJsonObject()) continue;
+                JsonObject b = el.getAsJsonObject();
+                String sig = nonNull(str(b, "signature"));
+                if (sig.isEmpty()) continue;
+                JsonObject thinking = new JsonObject();
+                thinking.addProperty("type", "thinking");
+                thinking.addProperty("thinking", nonNull(str(b, "thinking")));
+                thinking.addProperty("signature", sig);
+                blocks.add(thinking);
+            }
+        } else {
+            String signature = nonNull(str(turn.extras(), SIGNATURE_KEY));
+            if (turn.hasReasoning() && !signature.isEmpty()) {
+                JsonObject thinking = new JsonObject();
+                thinking.addProperty("type", "thinking");
+                thinking.addProperty("thinking", turn.reasoning());
+                thinking.addProperty("signature", signature);
+                blocks.add(thinking);
+            }
         }
         if (!turn.content().isEmpty()) {
             JsonObject text = new JsonObject();
@@ -201,12 +219,16 @@ public final class AnthropicProvider implements LlmProvider {
         body.add("messages", merged);
         if (tools != null && !tools.isEmpty()) {
             JsonArray marked = tools.deepCopy();
-            marked.get(marked.size() - 1).getAsJsonObject().add("cache_control", CacheBreakpoints.ephemeral());
+            JsonElement lastTool = marked.get(marked.size() - 1);
+            if (lastTool.isJsonObject()) {
+                lastTool.getAsJsonObject().add("cache_control", CacheBreakpoints.ephemeral());
+            }
             body.add("tools", marked);
         }
 
         // 思考:这一档写成什么由 ThinkingPlan 定(自适应型号写 effort,老型号写预算,关写 disabled)。
-        // 预算必须小于 max_tokens,所以加在玩家设的上限之上,玩家的值仍然是"正文的上限"。
+        // 预算必须小于 max_tokens,所以加在玩家设的上限之上,玩家的值仍然是"正文的上限";
+        // 知道型号输出上限时不超过它,预算也不得小于下限或大于等于 max_tokens。
         ThinkingPlan.Wire wire = ThinkingPlan.of(model.thinking(), compat).wireFor(options.thinking());
         boolean thinking = false;
         JsonObject t = new JsonObject();
@@ -225,11 +247,28 @@ public final class AnthropicProvider implements LlmProvider {
                 thinking = true;
             }
             case BUDGET -> {
-                t.addProperty("type", "enabled");
-                t.addProperty("budget_tokens", wire.tokens());
-                body.add("thinking", t);
-                maxTokens += wire.tokens();
-                thinking = true;
+                int budget = wire.tokens();
+                int outputCap = model.thinking().maxOutput();
+                long total = (long) maxTokens + budget;
+                if (outputCap > 0 && total > outputCap) {
+                    maxTokens = outputCap;
+                    if (budget >= maxTokens) {
+                        budget = maxTokens - 1;
+                    }
+                    int minBudget = Math.max(MIN_THINKING_BUDGET, model.thinking().budgetMin());
+                    if (budget >= minBudget) {
+                        t.addProperty("type", "enabled");
+                        t.addProperty("budget_tokens", budget);
+                        body.add("thinking", t);
+                        thinking = true;
+                    }
+                } else {
+                    t.addProperty("type", "enabled");
+                    t.addProperty("budget_tokens", budget);
+                    body.add("thinking", t);
+                    maxTokens = (int) Math.min(total, Integer.MAX_VALUE);
+                    thinking = true;
+                }
             }
             case ON -> throw new IllegalStateException("ThinkingPlan does not produce this for Anthropic: " + wire.kind());
         }
@@ -252,10 +291,16 @@ public final class AnthropicProvider implements LlmProvider {
     private static void markLastBlocks(JsonArray messages, int count) {
         int left = count;
         for (int m = messages.size() - 1; m >= 0 && left > 0; m--) {
-            JsonArray blocks = messages.get(m).getAsJsonObject().getAsJsonArray("content");
+            JsonElement msgEl = messages.get(m);
+            if (!msgEl.isJsonObject()) continue;
+            JsonElement contentEl = msgEl.getAsJsonObject().get("content");
+            if (contentEl == null || !contentEl.isJsonArray()) continue;
+            JsonArray blocks = contentEl.getAsJsonArray();
             for (int b = blocks.size() - 1; b >= 0 && left > 0; b--) {
-                JsonObject block = blocks.get(b).getAsJsonObject();
-                String type = block.get("type").getAsString();
+                JsonElement blockEl = blocks.get(b);
+                if (!blockEl.isJsonObject()) continue;
+                JsonObject block = blockEl.getAsJsonObject();
+                String type = nonNull(str(block, "type"));
                 if (type.equals("thinking") || type.equals("redacted_thinking")) continue;
                 JsonObject marked = block.deepCopy();
                 marked.add("cache_control", CacheBreakpoints.ephemeral());
@@ -274,8 +319,8 @@ public final class AnthropicProvider implements LlmProvider {
         JsonArray out = new JsonArray();
         JsonObject current = null;
         for (JsonObject m : messages) {
-            String role = m.get("role").getAsString();
-            if (current != null && role.equals(current.get("role").getAsString())) {
+            String role = nonNull(str(m, "role"));
+            if (current != null && role.equals(nonNull(str(current, "role")))) {
                 current.getAsJsonArray("content").addAll(toBlocks(m.get("content")));
                 continue;
             }
@@ -296,7 +341,8 @@ public final class AnthropicProvider implements LlmProvider {
         }
         JsonObject text = new JsonObject();
         text.addProperty("type", "text");
-        text.addProperty("text", content == null || content.isJsonNull() ? "" : content.getAsString());
+        text.addProperty("text", content == null || content.isJsonNull() ? ""
+                : content.isJsonPrimitive() ? content.getAsString() : content.toString());
         JsonArray arr = new JsonArray();
         arr.add(text);
         return arr;
@@ -307,7 +353,7 @@ public final class AnthropicProvider implements LlmProvider {
     @Override
     public void accumulateChunk(JsonObject chunk, StreamAccumulator acc) {
         acc.chunkCount++;
-        String type = chunk.has("type") ? chunk.get("type").getAsString() : "";
+        String type = nonNull(str(chunk, "type"));
         switch (type) {
             case "message_start" -> {
                 if (chunk.has("message") && chunk.get("message").isJsonObject()) {
@@ -317,28 +363,41 @@ public final class AnthropicProvider implements LlmProvider {
             case "content_block_start" -> {
                 JsonObject block = chunk.has("content_block") && chunk.get("content_block").isJsonObject()
                         ? chunk.getAsJsonObject("content_block") : null;
-                if (block != null && "tool_use".equals(str(block, "type"))) {
-                    int index = chunk.has("index") ? chunk.get("index").getAsInt() : 0;
+                if (block == null) return;
+                int index = ProviderJson.intField(chunk, "index");
+                String blockType = nonNull(str(block, "type"));
+                if ("tool_use".equals(blockType)) {
                     StreamAccumulator.ToolCallBuilder b = acc.toolCallAt(index);
                     if (b.id == null) b.id = str(block, "id");
                     if (b.name == null) b.name = str(block, "name");
+                } else if ("thinking".equals(blockType)) {
+                    var entry = acc.thinkingBlockAt(index);
+                    String initialThinking = nonNull(str(block, "thinking"));
+                    if (!initialThinking.isEmpty()) {
+                        acc.reasoningField = "thinking";
+                        acc.reasoning.append(initialThinking);
+                        entry.text.append(initialThinking);
+                    }
+                    entry.signature.append(nonNull(str(block, "signature")));
                 }
             }
             case "content_block_delta" -> {
                 JsonObject delta = chunk.has("delta") && chunk.get("delta").isJsonObject()
                         ? chunk.getAsJsonObject("delta") : null;
                 if (delta == null) return;
-                int index = chunk.has("index") ? chunk.get("index").getAsInt() : 0;
-                switch (str(delta, "type")) {
+                int index = ProviderJson.intField(chunk, "index");
+                switch (nonNull(str(delta, "type"))) {
                     case "text_delta" -> acc.content.append(nonNull(str(delta, "text")));
                     case "thinking_delta" -> {
                         acc.reasoningField = "thinking";
-                        acc.reasoning.append(nonNull(str(delta, "thinking")));
+                        String text = nonNull(str(delta, "thinking"));
+                        acc.reasoning.append(text);
+                        acc.thinkingBlockAt(index).text.append(text);
                     }
                     case "input_json_delta" ->
                             acc.toolCallAt(index).arguments.append(nonNull(str(delta, "partial_json")));
                     case "signature_delta" ->
-                            acc.appendExtra(SIGNATURE_KEY, str(delta, "signature"));
+                            acc.thinkingBlockAt(index).signature.append(nonNull(str(delta, "signature")));
                     default -> { }
                 }
             }
@@ -411,16 +470,30 @@ public final class AnthropicProvider implements LlmProvider {
     public AssistantTurn finalizeStream(StreamAccumulator acc) {
         acc.requireEnded();
         List<LlmToolCall> calls = new ArrayList<>(acc.toolCalls.size());
-        for (StreamAccumulator.ToolCallBuilder b : acc.toolCalls.values()) {
-            if (b.id == null && b.name == null && b.arguments.length() == 0) continue;
+        List<Map.Entry<Integer, StreamAccumulator.ToolCallBuilder>> ordered =
+                new ArrayList<>(acc.toolCalls.entrySet());
+        ordered.sort(Comparator.comparingInt(Map.Entry::getKey));
+        for (var entry : ordered) {
+            StreamAccumulator.ToolCallBuilder b = entry.getValue();
+            if (b.name == null || b.name.isBlank()) continue;
             String args = b.arguments.length() == 0 ? "{}" : b.arguments.toString();
-            calls.add(new LlmToolCall(b.id == null ? "" : b.id, b.name == null ? "" : b.name, args));
+            calls.add(new LlmToolCall(b.id == null ? "" : b.id, b.name, args));
         }
         JsonObject extras = new JsonObject();
         for (var e : acc.extraBuffers.entrySet()) {
             extras.addProperty(e.getKey(), e.getValue().toString());
         }
+        // 只在收尾时构造 JSON，避免每个增量都复制整段思考原文和签名。
+        List<JsonObject> blocks = new ArrayList<>();
+        for (var block : acc.thinkingBlocksInOrder()) {
+            JsonObject pair = new JsonObject();
+            pair.addProperty("thinking", block.text.toString());
+            pair.addProperty("signature", block.signature.toString());
+            blocks.add(pair);
+        }
+        writeThinkingExtras(blocks, extras);
         for (var e : acc.extraJson.entrySet()) {
+            if (THINKING_BLOCKS_KEY.equals(e.getKey())) continue;
             if (!extras.has(e.getKey())) extras.add(e.getKey(), e.getValue());
         }
         return new AssistantTurn(acc.content.toString(), calls, extras, acc.reasoning.toString());
@@ -433,6 +506,7 @@ public final class AnthropicProvider implements LlmProvider {
         StringBuilder content = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
         List<LlmToolCall> calls = new ArrayList<>();
+        List<JsonObject> thinkingBlocks = new ArrayList<>();
         JsonObject extras = new JsonObject();
         if (body.has("content") && body.get("content").isJsonArray()) {
             for (JsonElement el : body.getAsJsonArray("content")) {
@@ -441,9 +515,13 @@ public final class AnthropicProvider implements LlmProvider {
                 switch (nonNull(str(block, "type"))) {
                     case "text" -> content.append(nonNull(str(block, "text")));
                     case "thinking" -> {
-                        reasoning.append(nonNull(str(block, "thinking")));
-                        String sig = str(block, "signature");
-                        if (sig != null && !sig.isEmpty()) extras.addProperty(SIGNATURE_KEY, sig);
+                        String t = nonNull(str(block, "thinking"));
+                        reasoning.append(t);
+                        JsonObject pair = new JsonObject();
+                        pair.addProperty("thinking", t);
+                        String sig = nonNull(str(block, "signature"));
+                        if (!sig.isEmpty()) pair.addProperty("signature", sig);
+                        thinkingBlocks.add(pair);
                     }
                     case "tool_use" -> calls.add(new LlmToolCall(
                             nonNull(str(block, "id")), nonNull(str(block, "name")),
@@ -453,7 +531,38 @@ public final class AnthropicProvider implements LlmProvider {
                 }
             }
         }
+        writeThinkingExtras(thinkingBlocks, extras);
         return new AssistantTurn(content.toString(), calls, extras, reasoning.toString());
+    }
+
+    /** 单思考块沿用 {@value #SIGNATURE_KEY} 保持既有落盘与黄金样本格式;多块写入 {@value #THINKING_BLOCKS_KEY} 保留逐块配对。 */
+    private static void writeThinkingExtras(List<JsonObject> blocks, JsonObject extras) {
+        List<JsonObject> nonEmpty = new ArrayList<>();
+        for (JsonObject b : blocks) {
+            String t = nonNull(str(b, "thinking"));
+            String s = nonNull(str(b, "signature"));
+            if (!t.isEmpty() || !s.isEmpty()) {
+                JsonObject clean = new JsonObject();
+                clean.addProperty("type", "thinking");
+                clean.addProperty("thinking", t);
+                if (!s.isEmpty()) {
+                    clean.addProperty("signature", s);
+                }
+                nonEmpty.add(clean);
+            }
+        }
+        if (nonEmpty.size() == 1) {
+            String sig = nonNull(str(nonEmpty.get(0), "signature"));
+            if (!sig.isEmpty()) {
+                extras.addProperty(SIGNATURE_KEY, sig);
+            }
+        } else if (nonEmpty.size() > 1) {
+            JsonArray arr = new JsonArray();
+            for (JsonObject b : nonEmpty) {
+                arr.add(b);
+            }
+            extras.add(THINKING_BLOCKS_KEY, arr);
+        }
     }
 
     private static String str(JsonObject o, String key) {

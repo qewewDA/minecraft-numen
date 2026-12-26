@@ -88,8 +88,11 @@ public interface Cooker {
         }
     }
 
-    /** 这一格上的炊具;不是炒锅也不是汤锅(含蒸笼这些还没接的)就返回 null。 */
+    /** 这一格上的炊具;区块未加载、不是炒锅也不是汤锅(含蒸笼这些还没接的)就返回 null。 */
     static Cooker at(ServerLevel level, BlockPos pos) {
+        if (!level.isLoaded(pos)) {
+            return null;
+        }
         BlockEntity be = level.getBlockEntity(pos);
         if (be instanceof PotBlockEntity pot) {
             return new PotCooker(level, pos, pot);

@@ -40,6 +40,13 @@ class CraftOpsTest {
     }
 
     @Test
+    void recipeBriefCountsRepeatedInputsInRecipeOrder() {
+        var planks = Ingredient.of(Items.OAK_PLANKS);
+        assertEquals("Inputs for one craft: 2x oak_planks, 1x stick",
+                CraftOps.recipeBrief(java.util.List.of(planks, Ingredient.of(Items.STICK), planks)));
+    }
+
+    @Test
     void aTableFitsIt() {
         assertNull(CraftOps.gridTooSmall(chest(), "chest", 3, 3));
     }

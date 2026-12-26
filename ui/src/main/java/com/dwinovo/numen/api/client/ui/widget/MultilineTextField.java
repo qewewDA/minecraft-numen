@@ -4,6 +4,7 @@ import com.dwinovo.numen.api.client.ui.IDrawSurface;
 import com.dwinovo.numen.api.client.ui.KeyCodes;
 import com.dwinovo.numen.api.client.ui.NumenStyle;
 import com.dwinovo.numen.api.client.ui.NumenTheme;
+import com.dwinovo.numen.api.client.ui.TextClip;
 import com.dwinovo.numen.api.client.ui.WrappedText;
 
 import java.util.function.Consumer;
@@ -43,6 +44,7 @@ public final class MultilineTextField extends Widget {
     /** 折行几何(每行一段 [start,end),不含换行符;永远至少一行)。 */
     private WrappedText layout = WrappedText.of("", 0, null);
     private boolean dirty = true;
+    private boolean layoutMeasured;
     private int wrapW = -1;
 
     public MultilineTextField(String initial, Consumer<String> onChange) {
@@ -100,7 +102,8 @@ public final class MultilineTextField extends Widget {
     @Override
     public void render(IDrawSurface s, NumenTheme.Colors c, int mouseX, int mouseY, long nowMs) {
         this.measure = s;
-        if (wrapW != innerW()) {
+        if (!layoutMeasured || wrapW != innerW()) {
+            layoutMeasured = true;
             wrapW = innerW();
             dirty = true;
         }
@@ -109,12 +112,13 @@ public final class MultilineTextField extends Widget {
         line.draw(s, c, x, y, w, h, isFocused(), contains(mouseX, mouseY), error != null, nowMs);
         if (labelWidget != null) labelWidget.setVisible(error == null);   // 出错时标签让位
         if (error != null) {
-            s.drawText(error, x + w - s.textWidth(error), y - 10, c.danger(), false);
+            String msg = TextClip.fitWithin(s, error, w);
+            s.drawText(msg, x + w - s.textWidth(msg), y - 10, c.danger(), false);
         }
 
         if (value.isEmpty()) {
             // 空着就给占位,聚焦着也给——打第一个字才让开(和单行输入框一样)
-            s.drawText(placeholder, x + NumenStyle.FIELD_PAD, y + NumenStyle.FIELD_PAD,
+            s.drawText(TextClip.fitWithin(s, placeholder, Math.max(0, innerW())), x + NumenStyle.FIELD_PAD, y + NumenStyle.FIELD_PAD,
                     c.textMuted(), false);
             if (!isFocused()) return;
         }
@@ -150,10 +154,12 @@ public final class MultilineTextField extends Widget {
         }
         s.popScissor();
 
+        int viewH = viewH();
         int contentH = layout.lineCount() * pitch;
-        if (contentH > viewH()) {   // 滚动拇指
-            int thumbH = Math.max(8, viewH() * viewH() / contentH);
-            int thumbY = y + 2 + (viewH() - thumbH) * scrollY / (contentH - viewH());
+        if (viewH > 0 && contentH > viewH) {   // 滚动拇指
+            int thumbH = Math.min(viewH, Math.max(8, viewH * viewH / contentH));
+            double ratio = Math.max(0.0, Math.min(1.0, (double) scrollY / Math.max(1, contentH - viewH)));
+            int thumbY = y + 2 + (int) ((viewH - thumbH) * ratio);
             s.fillRect(x + w - NumenStyle.SCROLLBAR_W - 1, thumbY, NumenStyle.SCROLLBAR_W,
                     thumbH, c.divider());
         }
@@ -233,8 +239,9 @@ public final class MultilineTextField extends Widget {
                     String paste = root == null ? "" : root.clipboard();
                     if (paste != null && !paste.isEmpty()) {
                         // 多行组件保留换行(单行才清洗);其余控制字符滤掉。
-                        insert(paste.replace("\r\n", "\n").replace('\r', '\n')
-                                .replaceAll("[\\x00-\\x09\\x0B-\\x1F]", ""));
+                        String clean = paste.replace("\r\n", "\n").replace('\r', '\n')
+                                .replaceAll("[\\x00-\\x09\\x0B-\\x1F]", "");
+                        if (!clean.isEmpty()) insert(clean);
                     }
                     return true;
                 }
@@ -259,7 +266,9 @@ public final class MultilineTextField extends Widget {
                     deleteSelection();
                     fireChange();
                 } else if (cursor > 0) {
-                    value.deleteCharAt(--cursor);
+                    int prev = prevCharBoundary(value, cursor);
+                    value.delete(prev, cursor);
+                    cursor = prev;
                     anchor = cursor;
                     dirty = true;
                     fireChange();
@@ -272,7 +281,8 @@ public final class MultilineTextField extends Widget {
                     deleteSelection();
                     fireChange();
                 } else if (cursor < value.length()) {
-                    value.deleteCharAt(cursor);
+                    int next = nextCharBoundary(value, cursor);
+                    value.delete(cursor, next);
                     dirty = true;
                     fireChange();
                 }
@@ -283,7 +293,7 @@ public final class MultilineTextField extends Widget {
                 if (hasSelection() && !shift) {
                     moveCursor(selMin(), false);   // 无 Shift 的方向键先收起选区到边缘
                 } else {
-                    moveCursor(Math.max(0, cursor - 1), shift);
+                    moveCursor(prevCharBoundary(value, cursor), shift);
                 }
                 return true;
             }
@@ -291,7 +301,7 @@ public final class MultilineTextField extends Widget {
                 if (hasSelection() && !shift) {
                     moveCursor(selMax(), false);
                 } else {
-                    moveCursor(Math.min(value.length(), cursor + 1), shift);
+                    moveCursor(nextCharBoundary(value, cursor), shift);
                 }
                 return true;
             }
@@ -334,16 +344,33 @@ public final class MultilineTextField extends Widget {
     }
 
     private void insert(String text) {
+        if (text == null || text.isEmpty()) return;
         if (hasSelection()) deleteSelection();
         int room = maxLength - value.length();
         if (room <= 0) return;
-        if (text.length() > room) text = text.substring(0, room);
+        if (text.length() > room) {
+            int cut = room;
+            if (cut > 0 && Character.isHighSurrogate(text.charAt(cut - 1)) && cut < text.length()
+                    && Character.isLowSurrogate(text.charAt(cut))) {
+                cut--;
+            }
+            text = text.substring(0, cut);
+        }
+        if (text.isEmpty()) return;
         value.insert(cursor, text);
         cursor += text.length();
         anchor = cursor;
         dirty = true;
         fireChange();
         afterEdit();
+    }
+
+    private static int prevCharBoundary(CharSequence s, int pos) {
+        return pos <= 0 ? 0 : pos - Character.charCount(Character.codePointBefore(s, pos));
+    }
+
+    private static int nextCharBoundary(CharSequence s, int pos) {
+        return pos >= s.length() ? s.length() : pos + Character.charCount(Character.codePointAt(s, pos));
     }
 
     /** 移动光标;{@code keepAnchor}=Shift 按住(扩展选区),否则锚点跟走。 */

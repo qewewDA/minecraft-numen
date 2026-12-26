@@ -1,6 +1,7 @@
 package com.dwinovo.numen.api.client.screen.chat;
 
 import com.dwinovo.numen.api.agent.conversation.Conversation;
+import com.dwinovo.numen.api.agent.tool.TodoTool;
 import com.dwinovo.numen.api.client.agent.ClientCompanions;
 import com.dwinovo.numen.api.client.agent.ClientContacts;
 import com.dwinovo.numen.api.client.agent.ClientLibraries;
@@ -99,6 +100,10 @@ public final class ChatPage {
         /** 她此刻在干什么(第二行),没有 = null。 */
         String activity(Conversation c, long nowMs);
 
+        List<TodoTool.Item> latestPlan(UUID her, long since);
+
+        void jobReply(String reply);
+
         void tip(String text, int x, int y);
 
         /** 有模态卡或浮层在场:本页不接指针。 */
@@ -170,15 +175,23 @@ public final class ChatPage {
     }
 
     /** 她的各节在资料面板里的次序;{@link #paneModel} 照它排,{@link #showMemory} 按它找记忆那一节。 */
-    private enum HerSection { BODY, DETAILS, CONTACTS, MEMORY, SCHEDULES, FAREWELL }
+    private enum HerSection { BODY, JOBS, DETAILS, CONTACTS, MEMORY, SCHEDULES, FAREWELL }
 
     /** 翻到她的记忆:资料面板开着、记忆那一组整个展开、滚到眼前。面板对着的不是她的记录(空面板、聊天、申请页)时给不了,返回 false。 */
     public boolean showMemory() {
+        return showSection(HerSection.MEMORY);
+    }
+
+    public boolean showJobs() {
+        return showSection(HerSection.JOBS);
+    }
+
+    private boolean showSection(HerSection section) {
         Conversation c = host.current();
         if (c == null || host.room() != null) return false;
         if (!paneOpen) setPane(true);
-        records.unfold(Conversations.instance().soloOf(c));
-        pane.reveal(HerSection.MEMORY.ordinal());
+        if (section == HerSection.MEMORY) records.unfold(Conversations.instance().soloOf(c));
+        pane.reveal(section.ordinal());
         return true;
     }
 
@@ -435,6 +448,7 @@ public final class ChatPage {
         for (HerSection section : HerSection.values()) {
             sections.add(switch (section) {
                 case BODY -> body(her);
+                case JOBS -> JobPanel.group(ClientCompanions.getOrCreate(her), host.activity(c, now), host::latestPlan);
                 case DETAILS -> details(her);
                 case CONTACTS -> herContacts(her);
                 case MEMORY -> records.memory(her);
@@ -572,6 +586,7 @@ public final class ChatPage {
             @Override
             public void item(String id, int x, int y) {
                 if (records.click(her, id)) return;
+                if (JobPanel.click(her, id, host::jobReply)) return;
                 if (id.equals(ITEM_ADD)) actions.addContact(her);
                 else if (id.startsWith(ITEM_OPEN)) host.openRoom(id.substring(ITEM_OPEN.length()));
                 else if (id.startsWith(ITEM_OPTION)) herActions.option(her, id.substring(ITEM_OPTION.length()), x, y);

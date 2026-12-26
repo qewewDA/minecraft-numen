@@ -28,6 +28,14 @@ import java.util.function.Consumer;
 public final class CompanionView {
 
     private final UUID uuid;
+    private final com.dwinovo.numen.api.client.command.LocalCommand.State local =
+            new com.dwinovo.numen.api.client.command.LocalCommand.State();
+
+    private final com.dwinovo.numen.api.client.command.PartnerCommand.Session partner =
+            new com.dwinovo.numen.api.client.command.PartnerCommand.Session();
+    public com.dwinovo.numen.api.client.command.PartnerCommand.Session partner() { return partner; }
+    public void localUpdate(String notice) { if (host != null) host.localUpdate(notice); }
+    public com.dwinovo.numen.api.client.command.LocalCommand.State localWork() { return local; }
     private final LoopHost host;
     private final Consumer<Feed> effects;
 
@@ -97,6 +105,10 @@ public final class CompanionView {
     }
 
     /** 累计用了多少 token。 */
+    public com.dwinovo.numen.api.agent.loop.ModelPolicy.Snapshot modelBudget() {
+        return host == null ? null : host.modelBudget();
+    }
+
     public long totalTokensUsed() {
         return state.totalTokens();
     }
@@ -228,6 +240,7 @@ public final class CompanionView {
 
     /** 主人按停止。 */
     public void abort() {
+        com.dwinovo.numen.api.client.command.PartnerCommand.stop(this);
         host.abort();
     }
 
@@ -235,6 +248,11 @@ public final class CompanionView {
     public void setGoal(GoalState next, String echo) {
         host.setGoal(next, echo);
     }
+
+    /** 暂停长期目标并保留进度。 */
+    public boolean pauseGoal() { return host != null && host.pauseGoal(); }
+
+    public boolean resumeGoal() { return host != null && host.resumeGoal(); }
 
     /** 收工。 */
     public void clearGoal(String why) {

@@ -138,6 +138,9 @@ public final class ConvoState {
     }
 
     private final List<Msg> messages = new ArrayList<>();
+    // The loop, the compactor and the evaluator can inspect the same turn repeatedly.
+    // Keep a single immutable snapshot until the next edit. Old snapshots remain independent.
+    private List<Msg> cachedSnapshot;
     private int turnCount = 0;
 
     /** Told about every change — the persistence hook. */
@@ -158,6 +161,7 @@ public final class ConvoState {
      * would duplicate it on every start.
      */
     public void preload(List<Msg> history) {
+        cachedSnapshot = null;
         messages.addAll(history);
     }
 
@@ -168,6 +172,7 @@ public final class ConvoState {
      * ordinary appended messages.
      */
     public void replaceAll(List<Msg> replacement) {
+        cachedSnapshot = null;
         messages.clear();
         messages.addAll(replacement);
         resetTurnCount();
@@ -205,6 +210,7 @@ public final class ConvoState {
     }
 
     private void push(Msg msg) {
+        cachedSnapshot = null;
         messages.add(msg);
         journal.append(msg);
     }
@@ -250,7 +256,8 @@ public final class ConvoState {
     }
 
     public List<Msg> snapshot() {
-        return List.copyOf(messages);
+        if (cachedSnapshot == null) cachedSnapshot = List.copyOf(messages);
+        return cachedSnapshot;
     }
 
     /** Most recent message, or {@code null} when the history is empty. */

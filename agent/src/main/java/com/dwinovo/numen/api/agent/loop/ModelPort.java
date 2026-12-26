@@ -20,6 +20,11 @@ public interface ModelPort {
     /** 这只同伴现在发不了请求的理由(没绑档案、没填 key),结构化的原因;{@code null} = 能发。 */
     Cause unavailable();
 
+    /** 发请求前检查本地预算。单轮从开始到完整收尾，含工具往返、自动整理和网络重试。 */
+    default Cause spendingLimit(long runTokens) {
+        return null;
+    }
+
     /**
      * 组装这一轮要发的请求:当前历史、这一刻的运行期状态、系统提示、工具表。带着这一轮在循环里的坐标:
      * {@code runId} 是这次 run 的编号,{@code n} 是它第几次调模型。
@@ -31,6 +36,15 @@ public interface ModelPort {
      * 是现算的,调两次得到的不是同一份,得只算一次、记那一份。
      */
     ModelRequest turnRequest(long runId, int n);
+
+    /** 请求组装后、发送前用真实的工具表和消息预检。调用被拒不记用量。 */
+    default Cause preflight(long runTokens, ModelRequest request) {
+        return null;
+    }
+
+    default ModelRequest turnRequest(long runId, int n, com.dwinovo.numen.api.agent.llm.ThinkingBudget budget) {
+        return turnRequest(runId, n).withBudget(budget);
+    }
 
     /**
      * 发一次请求。两个回调都在内核的线程(主线程)上执行;{@code cancel} 取消之后一个都不再来。

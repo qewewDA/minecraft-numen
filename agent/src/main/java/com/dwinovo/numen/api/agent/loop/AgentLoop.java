@@ -6,6 +6,7 @@ import com.dwinovo.numen.api.agent.inbox.EventTypes;
 import com.dwinovo.numen.api.agent.llm.ConvoState;
 import com.dwinovo.numen.api.agent.llm.PassMarkup;
 import com.dwinovo.numen.api.agent.llm.ToolOutcome;
+import com.dwinovo.numen.api.agent.llm.ThinkingBudget;
 import com.dwinovo.numen.api.agent.provider.AssistantTurn;
 import com.dwinovo.numen.api.agent.provider.LlmToolCall;
 import com.dwinovo.numen.api.ai.AiLog;
@@ -77,7 +78,16 @@ public final class AgentLoop {
     /** {@link #pump} 期间有人又要求推进(run 当场结束、订阅者推了新输入):那一圈做完接着再看一眼。 */
     private boolean pumpAgain;
     /** 外接大脑交来、正借用工具口的那一个调用的回报口({@link #runAside});没有是 {@code null}。 */
-    private Consumer<String> aside;
+    private Aside aside;
+
+    /** 单次 {@link #runAside} 调用的唯一身份,避免同步重入时旧调用的 {@code settled()} 清掉新调用。 */
+    private static final class Aside {
+        final Consumer<String> done;
+
+        Aside(Consumer<String> done) {
+            this.done = done;
+        }
+    }
 
     /**
      * @param name       日志里认这只同伴用的名字
@@ -182,7 +192,8 @@ public final class AgentLoop {
         if (run != null || aside != null) {
             return false;
         }
-        aside = done;
+        Aside active = new Aside(done);
+        aside = active;
         tools.run(List.of(call), new ToolPort.Sink() {
             @Override
             public void started(LlmToolCall c) {
@@ -190,16 +201,18 @@ public final class AgentLoop {
 
             @Override
             public void finished(LlmToolCall c, String resultJson) {
-                Consumer<String> reply = aside;
-                aside = null;
-                if (reply != null) {
-                    reply.accept(resultJson);
+                if (aside != active) {
+                    return;
                 }
+                aside = null;
+                active.done.accept(resultJson);
             }
 
             @Override
             public void settled() {
-                aside = null;
+                if (aside == active) {
+                    aside = null;
+                }
                 pump();
             }
         });
@@ -299,7 +312,7 @@ public final class AgentLoop {
                     },
                     ripeness.waiting(), EventQueue.thresholdOf(level),
                     ripeness.oldestAge() / 1000L, EventQueue.maxWaitMsOf(level) / 1000L, level);
-            startRun(false, false);
+            startRun(null);
             return true;
         }
         return !inbox.nextControls().isEmpty() && runControl();
@@ -309,13 +322,23 @@ public final class AgentLoop {
      * 开一次 run。重试也走这里,于是过同样的端点检查,第一次调模型前同样先看自动压缩。
      * 端点不可用就进 BLOCKED 并把原因随事件交出去,不开 run。
      */
-    private void startRun(boolean retried, boolean ownerSpoke) {
+    private void startRun(Run retry) {
+        boolean retried = retry != null;
         Cause problem = model.unavailable();
+        if (problem == null) problem = model.spendingLimit(retried ? retry.spent : 0);
         if (problem != null) {
             block(problem);
             return;
         }
-        run = new Run(++lastRunId, false, retried, ownerSpoke);
+        run = new Run(++lastRunId, false, retried, retried && retry.ownerSpoke);
+        run.replan = retried && retry.replan;
+        if (retried) {
+            run.spent = retry.spent;
+            run.failedTool = retry.failedTool;
+            run.failedArguments = retry.failedArguments;
+            run.streak = retry.streak;
+            run.cycle = retry.cycle;
+        }
         emit(new LoopEvent.RunStarted(run.id));
         // 重试接着回应失败那次的输入;闲时开的 run 是队里要她回应的条目引起的。开头先取这一轮要用的外部事实,取到才往下走
         long id = run.id;
@@ -341,23 +364,40 @@ public final class AgentLoop {
             end(RunEnd.DONE);
             return;
         }
-        callModel(answerDue);
+        callModel(answerDue, true);
     }
 
     /**
      * 调一次模型:先压缩(要压的话)、再注入、再调。压缩放在注入之前:切分会把近段原文留下、更早的总结掉,
      * 先注入的话主人刚说的话也可能被总结进去。
      *
-     * @param answerDue 同 {@link #turn}:取件按进边界时定下的原因,压缩改写历史不影响它
+     * @param answerDue       同 {@link #turn}:取件按进边界时定下的原因,压缩改写历史不影响它
+     * @param allowCompaction 这一步是否允许先做自动压缩;压缩结束(含抛异常)后的续跑传 {@code false},避免重复进入
      */
-    private void callModel(boolean answerDue) {
-        if (memory.compactionDue()) {
-            compact(true, "", () -> callModel(answerDue));
+    private void callModel(boolean answerDue, boolean allowCompaction) {
+        Cause limit = model.spendingLimit(run.spent);
+        if (limit != null) {
+            end(new RunEnd.Failed(limit));
             return;
         }
-        inject(inbox.takeForCall(answerDue));
+        if (allowCompaction && memory.compactionDue()) {
+            compact(true, "", () -> callModel(answerDue, false));
+            return;
+        }
+        List<EventQueue.Entry> batch = inbox.takeForCall(answerDue);
+        inject(batch);
+        // 用这批事件本身作判断。运行期状态也会作为 user 发送,不能把它当成主人的指令。
+        run.replan |= batch.stream().anyMatch(e -> EventTypes.TASK_FINISHED.equals(e.type())
+                || EventTypes.PROGRAM_ENDED.equals(e.type()));
+        ThinkingBudget budget = run.replan ? ThinkingBudget.REPLAN
+                : run.ownerSpoke ? ThinkingBudget.NORMAL : ThinkingBudget.CONTINUE;
         run.phase = Phase.MODEL;
-        ModelRequest request = model.turnRequest(run.id, ++run.turnNo);
+        ModelRequest request = model.turnRequest(run.id, ++run.turnNo, budget);
+        limit = model.preflight(run.spent, request);
+        if (limit != null) {
+            end(new RunEnd.Failed(limit));
+            return;
+        }
         transcript.incrementTurn();
         long id = run.id;
         AiLog.LOG.info("[numen-entity#{}] turn {}: convo={} msgs, tools={}",
@@ -403,32 +443,37 @@ public final class AgentLoop {
         }
         List<String> notes = meta.stream().map(e -> EventTypes.get(e.type()).toModel().apply(e.text()))
                 .filter(text -> text != null && !text.isBlank()).toList();
-        List<List<String>> rendered = messages.stream().map(EventQueue::render).filter(r -> !r.isEmpty()).toList();
-        if (rendered.isEmpty() && notes.isEmpty()) {
-            return;
-        }
-        String preamble = host.injectionPreamble();
-        if (rendered.isEmpty()) {
-            if (!preamble.isEmpty()) {
-                transcript.addMeta(preamble);
+        String preamble = host.injectionPreamble(batch);
+        boolean first = true;
+        for (int i = 0; i < messages.size(); i++) {
+            List<String> lines = EventQueue.render(messages.get(i));
+            if (lines.isEmpty()) {
+                continue;
             }
-        }
-        for (int i = 0; i < rendered.size(); i++) {
             List<String> parts = new ArrayList<>();
-            if (i == 0 && !preamble.isEmpty()) {
+            if (first && !preamble.isEmpty()) {
                 parts.add(preamble);
             }
-            parts.addAll(rendered.get(i));
+            parts.addAll(lines);
             var pictures = messages.get(i).stream()
                     .flatMap(e -> e.pictures().stream())
                     .toList();
             transcript.addUser(String.join("\n", parts), speakers.isEmpty() ? null : speakers.get(Math.min(i, speakers.size() - 1)),
                     pictures);
+            first = false;
+        }
+        if (first && notes.isEmpty()) {
+            return;
+        }
+        if (first && !preamble.isEmpty()) {
+            transcript.addMeta(preamble);
         }
         notes.forEach(transcript::addMeta);
         transcript.resetTurnCount();   // 新输入开始一条新链:只是日志编号
         if (batch.stream().anyMatch(e -> EventTypes.get(e.type()).ownerWords())) {
             run.ownerSpoke = true;
+            run.resetFailures();
+            run.cycle.reset();
         }
     }
 
@@ -442,18 +487,20 @@ public final class AgentLoop {
                 // 服务商说上下文超长:整理一次再原样重试一次(照 pi 的 overflow recovery)
                 run.overflowRecovered = true;
                 AiLog.LOG.info("[numen-entity#{}] context overflow reported by the provider: compacting and retrying once", name);
-                compact(true, "", () -> callModel(true));
+                compact(true, "", () -> callModel(true, false));
             } else {
                 // 整理过重试了仍然超长就停下告诉主人,不再循环——也不让失败重试再开一轮去重蹈覆辙
                 end(new RunEnd.Failed(failed.cause()));
             }
         } else {
             ModelOutcome.Answered answered = (ModelOutcome.Answered) outcome;
+            run.addUsage(answered.usage());
             emit(new LoopEvent.ModelUsed(answered.usage(), LoopEvent.Purpose.TURN));
             AssistantTurn reply = answered.turn();
             run.retried = false;
             run.overflowRecovered = false;
             run.ownerSpoke = false;
+            run.replan = false;
             if (!reply.hasToolCalls() && (reply.content().isEmpty() || PassMarkup.is(reply.content()))) {
                 // 没有调用,话也没有(空的,或只有"不开口"那个词):她这一轮没有要说的,照常收尾,不算出错。这样的回复不进历史——
                 // 服务商不收没有内容的 assistant 消息,那个词也不是说给谁听的
@@ -464,7 +511,7 @@ public final class AgentLoop {
             }
             if (reply.hasToolCalls()) {
                 run.phase = Phase.TOOLS;
-                tools.run(reply.toolCalls(), toolSink(id));
+                tools.run(reply.toolCalls(), toolSink(id, request));
             } else {
                 transcript.resetTurnCount();
                 turn(false);   // 本来要停了:队里还有要她回应的就接着走,没有才收尾
@@ -472,7 +519,7 @@ public final class AgentLoop {
         }
     }
 
-    private ToolPort.Sink toolSink(long id) {
+    private ToolPort.Sink toolSink(long id, ModelRequest request) {
         return new ToolPort.Sink() {
             @Override
             public void started(LlmToolCall call) {
@@ -486,6 +533,12 @@ public final class AgentLoop {
                 if (!current(id)) {
                     return;
                 }
+                boolean failed = ToolOutcome.failed(resultJson);
+                run.replan |= failed;
+                run.result(call, failed);
+                boolean reference = request.tools().stream().anyMatch(
+                        spec -> spec.referenceLookup() && spec.name().equals(call.name()));
+                run.cycle.result(call, resultJson, failed, reference);
                 transcript.addToolResult(call.id(), resultJson);
                 emit(new LoopEvent.ToolFinished(id, call, resultJson));
             }
@@ -493,6 +546,31 @@ public final class AgentLoop {
             @Override
             public void settled() {
                 if (current(id)) {
+                    // 整批结算后再停，保证每个调用都有对应回执。额外提醒不改写任何工具输出。
+                    var signal = run.cycle.settled();
+                    // 可能在结算这一刻主人已补齐材料或改了指令。先读到新指令，不能停在旧的回执上。
+                    if ((run.streak >= 2 || signal != ToolCycle.Signal.NONE) && inbox.entries().stream()
+                            .anyMatch(e -> EventTypes.get(e.type()).ownerWords())) {
+                        turn(true);
+                        return;
+                    }
+                    if (run.streak >= 3) {
+                        end(new RunEnd.Failed(Cause.of(Cause.REPEATED_ACTION)));
+                        return;
+                    }
+                    if (signal == ToolCycle.Signal.STOP) {
+                        end(new RunEnd.Failed(Cause.of(Cause.TOOL_CYCLE)));
+                        return;
+                    }
+                    if (run.streak == 2) {
+                        transcript.addMeta("The same tool with identical arguments failed twice in a row. "
+                                + "Do not repeat it. Check the missing prerequisite, try a different safe approach, "
+                                + "or explain the blocker and wait for your owner. Never bypass a permission denial.");
+                    } else if (signal == ToolCycle.Signal.WARN) {
+                        transcript.addMeta("The same sequence of failures or documentation lookups returned identical "
+                                + "results twice. Use the docs already here. Check a missing prerequisite once or report "
+                                + "what blocks progress. Never bypass a refusal.");
+                    }
                     turn(true);   // 工具结果等着回应
                 }
             }
@@ -514,12 +592,22 @@ public final class AgentLoop {
         };
     }
 
+    private long lastRunTokens;
+
+    public long runTokens() {
+        return run == null ? lastRunTokens : run.spent;
+    }
+
     private void end(RunEnd end) {
+        lastRunTokens = run.spent;
         Run finished = run;
         run = null;
         if (end instanceof RunEnd.Failed failed) {
             // 失败的回应不进历史;记一条切断点,之后的请求里模型知道上一轮没连上
-            writeHalt("this turn did not reach the model (" + failed.cause().forModel() + ")", failed.cause());
+            String reason = failed.cause().code().startsWith("local.")
+                    ? "Work paused: " + failed.cause().forModel()
+                    : "this turn did not reach the model (" + failed.cause().forModel() + ")";
+            writeHalt(reason, failed.cause());
         }
         emit(new LoopEvent.RunEnded(finished.id, end));
         if (end instanceof RunEnd.Failed failed) {
@@ -537,13 +625,13 @@ public final class AgentLoop {
         AiLog.LOG.warn("[numen-entity#{}] turn failed: {}", name, end.cause().forModel());
         if (end.cause().transientFailure() && !failed.retried) {
             AiLog.LOG.info("[numen-entity#{}] re-running failed turn once", name);
-            startRun(true, failed.ownerSpoke);
+            startRun(failed);
             return;
         }
         emit(new LoopEvent.TurnFailed(end.cause()));
         stopped = Hold.FAILED;
         stoppedReason = end.cause();
-        if (inbox.hasUrgent()) {
+        if (!end.cause().code().startsWith("local.") && inbox.hasUrgent()) {
             release(Hold.Release.URGENT);
         }
     }
@@ -585,6 +673,7 @@ public final class AgentLoop {
                 .map(e -> EventTypes.controlArg(e.text())).filter(arg -> !arg.isEmpty())
                 .collect(java.util.stream.Collectors.joining("\n"));
         compact(false, focus, () -> {
+            lastRunTokens = run.spent;
             run = null;
             announceHold();
             pump();
@@ -597,7 +686,14 @@ public final class AgentLoop {
      * 被切断的话结果作废,{@code then} 不再执行。没有可压的就不发请求,直接接着 {@code then}。
      */
     private void compact(boolean auto, String focus, Runnable then) {
-        MemoryPort.Compaction compaction = memory.compaction(auto, focus).orElse(null);
+        MemoryPort.Compaction compaction;
+        try {
+            compaction = memory.compaction(auto, focus).orElse(null);
+        } catch (RuntimeException e) {
+            AiLog.LOG.warn("[numen-entity#{}] compaction setup failed; continuing without compacting", name, e);
+            then.run();
+            return;
+        }
         if (compaction == null) {
             then.run();
             return;
@@ -619,6 +715,14 @@ public final class AgentLoop {
             then.run();
             return;
         }
+        Cause limit = model.spendingLimit(run.spent);
+        if (limit == null) limit = model.preflight(run.spent, requests.get(next));
+        if (limit != null) {
+            compaction.failed(limit.forModel());
+            if (run.control) emit(new LoopEvent.TurnFailed(limit));
+            then.run();
+            return;
+        }
         model.call(requests.get(next), run.cancel,
                 delta -> {
                     if (current(id)) {
@@ -634,6 +738,7 @@ public final class AgentLoop {
                         then.run();
                     } else {
                         ModelOutcome.Answered answered = (ModelOutcome.Answered) outcome;
+                        run.addUsage(answered.usage());
                         emit(new LoopEvent.ModelUsed(answered.usage(), LoopEvent.Purpose.COMPACT));
                         answers.add(answered);
                         summarize(compaction, requests, next + 1, answers, id, then);
@@ -655,6 +760,13 @@ public final class AgentLoop {
         Cause problem = model.unavailable();
         if (problem != null) {
             onDone.accept(new ModelOutcome.Failed(problem));
+            return;
+        }
+        Cause limit = model.spendingLimit(0);
+        if (limit == null) limit = model.preflight(0, request);
+        if (limit != null) {
+            emit(new LoopEvent.TurnFailed(limit));
+            onDone.accept(new ModelOutcome.Failed(limit));
             return;
         }
         model.call(request, cancel, delta -> { }, outcome -> {
@@ -682,11 +794,12 @@ public final class AgentLoop {
         Run cut = run;
         // 外接大脑借的那一个调用(见 runAside)随这一批一起作废;收批次的人不叫 sink,等它的人就得在这里被放开。
         // 少了这一句,aside 永远留着,此后每一次 runAside 都以为还有一段程序在跑,她再也收不下外接的调用。
-        Consumer<String> cutAside = aside;
+        Aside cutAside = aside;
         aside = null;
         // 先收工具口、再作废 run:在跑的脚本这时交出它停在哪一行的回执,还记在这次 run 名下进历史
         List<String> abandoned = tools.cancel(reason.stopsBody());
         if (cut != null) {
+            lastRunTokens = cut.spent;
             run = null;
             cut.cancel.cancel();
         }
@@ -716,7 +829,7 @@ public final class AgentLoop {
         announceHold();
         if (cutAside != null) {
             // 回一条失败(不是回执:那一批已经作废),等它的人据此收场;再推一次,和工具口自己结算时同一套收尾
-            cutAside.accept(ToolOutcome.failure("this turn was cut off: " + reason.name()
+            cutAside.done.accept(ToolOutcome.failure("this turn was cut off: " + reason.name()
                     + (detail == null || detail.isBlank() ? "" : " (" + detail + ")") + "; nothing else ran"));
             pump();
         }

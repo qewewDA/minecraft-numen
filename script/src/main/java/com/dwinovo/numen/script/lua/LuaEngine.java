@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -992,6 +993,8 @@ public final class LuaEngine implements ScriptEngine {
         private final Consumer<String> printer;
         private final LinkedBlockingQueue<Event> events = new LinkedBlockingQueue<>();
         private final SynchronousQueue<Answer> answers = new SynchronousQueue<>();
+        private volatile boolean closed;
+        private volatile LuaSandbox.Outcome endedOutcome;
         private LuaSandbox.Running running;
         /** 交出去、还没交回结局的那一条。 */
         private Call pending;
@@ -1011,7 +1014,11 @@ public final class LuaEngine implements ScriptEngine {
                     .mismatched(LuaEngine::mismatched).modules(source(catalog.modules(), catalog));
             catalog.tables().forEach((table, functions) -> functions.keySet().forEach(name ->
                     sandbox.function(pathName(table), functionName(name), in -> ask(table, name, in))));
-            running = sandbox.build().start(name, code, List.of(), outcome -> events.add(new Ended(outcome)));
+            running = sandbox.build().start(name, code, List.of(), outcome -> {
+                closed = true;
+                endedOutcome = outcome;
+                events.add(new Ended(outcome));
+            });
             return next();
         }
 
@@ -1019,6 +1026,9 @@ public final class LuaEngine implements ScriptEngine {
         public Step resume(Result result) {
             Call call = pending;
             pending = null;
+            if (closed || call == null) {
+                return stopped();
+            }
             if (!result.ok()) {
                 Map<String, Object> error = new LinkedHashMap<>(result.error());
                 error.put(ScriptRun.FN, call.function());
@@ -1060,25 +1070,50 @@ public final class LuaEngine implements ScriptEngine {
         public Step refuse(ApiError why) {
             Call call = pending;
             pending = null;
+            if (closed || call == null) {
+                return stopped();
+            }
             return answer(new Answer(null, ScriptRun.failure(why.kind().wire(), why.getMessage(), why.hint(),
                     call.function(), lua(why.data()))));
         }
 
         @Override
         public void close() {
+            closed = true;
             if (running != null) {
                 running.interrupt();
             }
         }
 
         private Step answer(Answer answer) {
+            if (closed) {
+                return stopped();
+            }
             try {
-                answers.put(answer);
+                while (!answers.offer(answer, 10, TimeUnit.MILLISECONDS)) {
+                    if (closed) {
+                        return stopped();
+                    }
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("interrupted while handing a result to the script", e);
             }
             return next();
+        }
+
+        private Done stopped() {
+            LuaSandbox.Outcome outcome = endedOutcome;
+            if (outcome != null) {
+                return done(outcome);
+            }
+            Event event = events.poll();
+            if (event instanceof Ended ended) {
+                endedOutcome = ended.outcome();
+                return done(ended.outcome());
+            }
+            return new Done(false, 0, "the script was stopped", null,
+                    ScriptRun.failure(ErrorKind.INTERRUPTED.wire(), "the script was stopped", null, null, null));
         }
 
         /** 等脚本线程走到下一次 API 调用或结束:中间只有两次调用之间的计算,指令预算管着它。 */
@@ -1095,6 +1130,8 @@ public final class LuaEngine implements ScriptEngine {
                 return asked.call();
             } else {
                 Ended ended = (Ended) event;
+                closed = true;
+                endedOutcome = ended.outcome();
                 return done(ended.outcome());
             }
         }

@@ -104,4 +104,19 @@ class WireTest {
         Wire.writeText(over, "q".repeat(Wire.MESSAGE_BYTES + 1));
         assertThrows(DecoderException.class, () -> Wire.readText(over));
     }
+
+    @Test
+    void readListRejectsNegativeCountWithDecoderException() {
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        buf.writeVarInt(-1);
+        assertThrows(DecoderException.class, () -> Wire.readList(buf, 10, FriendlyByteBuf::readInt));
+    }
+
+    @Test
+    void readMapRejectsNegativeCountWithDecoderException() {
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        buf.writeVarInt(-1);
+        assertThrows(DecoderException.class,
+                () -> Wire.readMap(buf, 10, FriendlyByteBuf::readInt, FriendlyByteBuf::readInt));
+    }
 }

@@ -47,6 +47,7 @@ public final class ClientCompanions {
 
     private static final Map<UUID, Entry> COMPANIONS = new HashMap<>();
     private static final Transcripts TRANSCRIPTS = new Transcripts();
+    private static final CareAlerts CARE = new CareAlerts();
     /** 这条连接上已经订阅了对话记录的同伴。 */
     private static final Set<UUID> WATCHED = new java.util.HashSet<>();
     /** 服务端收下了我们的报到(版本对得上):它推的东西我们读得懂。 */
@@ -77,6 +78,7 @@ public final class ClientCompanions {
     public static void brainChanged(UUID companion, LoopHost brain) {
         Entry gone = brain == null ? COMPANIONS.remove(companion) : COMPANIONS.put(companion, open(companion, brain));
         if (gone != null) {
+            com.dwinovo.numen.api.client.command.PartnerCommand.stop(gone.view());
             gone.presenter().close();
         }
     }
@@ -96,7 +98,8 @@ public final class ClientCompanions {
 
     /** 她不在了(遣散):放掉这头的视图。她的家由大脑那头收。 */
     public static void forget(UUID companion) {
-        COMPANIONS.remove(companion);
+        Entry removed = COMPANIONS.remove(companion);
+        if (removed != null) com.dwinovo.numen.api.client.command.PartnerCommand.stop(removed.view());
     }
 
     /** 每个客户端刻一次:各只的大脑往前走一步,发生的事交给视图,表现层往前走一步(打字机、语音、说话状态)。 */
@@ -106,10 +109,12 @@ public final class ClientCompanions {
             return;
         }
         ClientSeats.tick();
+        CARE.tick();
         for (Entry entry : COMPANIONS.values()) {
             if (entry.encoder() != null) {
                 entry.encoder().flush();
             }
+            com.dwinovo.numen.api.client.command.PartnerCommand.tick(entry.view());
             entry.presenter().tick();
         }
     }
@@ -245,8 +250,10 @@ public final class ClientCompanions {
     /** 断线:这条连接上的东西都不算数了。 */
     public static void disconnected() {
         ClientSeats.close();
+        COMPANIONS.values().forEach(e -> com.dwinovo.numen.api.client.command.PartnerCommand.stop(e.view()));
         COMPANIONS.clear();
         TRANSCRIPTS.clear();
+        CARE.reset();
         WATCHED.clear();
         LIBRARY.clear();
         McpAuthPrompt.clear();

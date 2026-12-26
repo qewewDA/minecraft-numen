@@ -540,15 +540,20 @@ final class Maids {
         if (!(entity instanceof Player player)) {
             return null;
         }
-        float power = player.getCapability(PowerCapabilityProvider.POWER_CAP).resolve().orElseThrow().get();
-        var maids = player.getCapability(MaidNumCapabilityProvider.MAID_NUM_CAP).resolve().orElseThrow();
+        var powerCap = player.getCapability(PowerCapabilityProvider.POWER_CAP).resolve().orElse(null);
+        var maids = player.getCapability(MaidNumCapabilityProvider.MAID_NUM_CAP).resolve().orElse(null);
+        if (powerCap == null || maids == null) {
+            return null;
+        }
+        float power = powerCap.get();
         return new Power(Math.round(power * 100) / 100.0, maids.get(),
                 maids.getMaxNum() == Integer.MAX_VALUE ? Optional.empty() : Optional.of(maids.getMaxNum()));
     }
 
     /** 车万女仆给她记的女仆数。 */
     static int counted(Player her) {
-        return her.getCapability(MaidNumCapabilityProvider.MAID_NUM_CAP).resolve().orElseThrow().get();
+        return her.getCapability(MaidNumCapabilityProvider.MAID_NUM_CAP).resolve()
+                .map(cap -> cap.get()).orElse(0);
     }
 
     // ---- 车万女仆那边发生的、她该知道的事 ----

@@ -8,10 +8,12 @@ import com.dwinovo.numen.api.entity.NumenPlayer;
 import com.dwinovo.numen.api.task.TaskState;
 
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.FurnaceFuelSlot;
 import net.minecraft.world.inventory.ResultSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -29,6 +31,7 @@ public final class GuiItemsCompanionTask extends AbstractCompanionTask<GuiItemsT
     private final Map<Item, Integer> kinds = new LinkedHashMap<>();
     /** 没搬够就停下时的缘由;搬够了或这一种搬完了是 null。 */
     private String stopped;
+    private FailureType stoppedType = FailureType.NO_SPACE;
     private String done = "done";
 
     public GuiItemsCompanionTask(NumenPlayer player, GuiItemsTaskRecord record) {
@@ -59,10 +62,16 @@ public final class GuiItemsCompanionTask extends AbstractCompanionTask<GuiItemsT
         // 界面那一侧限了格的放:落在哪一格由这次调用定,不走"整叠挪到另一边"(那是界面自己分)
         if (from.getItem().getCount() <= left && !(r.put && r.slotted())) {
             move = new ContainerOps.Move(from.index, null, null);
+        } else if (!r.put && from.getItem().getCount() > left && !from.mayPlace(from.getItem())) {
+            // 产物格这类槽位拒绝把余数放回:不能抓整叠再拆拿,免得多余物品滞留在光标上
+            stopped = "cannot take only " + left + " " + itemName() + " from a slot that cannot hold the remainder";
+            stoppedType = FailureType.UNKNOWN;
+            return finish();
         } else {
             Slot to = target(menu, from.getItem());
             if (to == null) {
                 stopped = noRoom();
+                stoppedType = FailureType.NO_SPACE;
                 return finish();
             }
             move = new ContainerOps.Move(from.index, to.index, Math.min(left, from.getItem().getCount()));
@@ -95,7 +104,7 @@ public final class GuiItemsCompanionTask extends AbstractCompanionTask<GuiItemsT
         if (moved == 0) {
             boolean none = stopped == null;
             fail(none ? (r.put ? "you carry no " + itemName() : "it holds no " + itemName())
-                    : stopped, none ? FailureType.TARGET_LOST : FailureType.NO_SPACE);
+                    : stopped, none ? FailureType.TARGET_LOST : stoppedType);
             return TaskState.FAILED;
         }
         done = (r.put ? "put " : "took ") + moved + " " + itemName() + (r.put ? " in" : " out")
@@ -126,7 +135,8 @@ public final class GuiItemsCompanionTask extends AbstractCompanionTask<GuiItemsT
     private Slot target(AbstractContainerMenu menu, ItemStack stack) {
         for (Slot slot : menu.slots) {
             if (sourceSide(slot) || slot instanceof ResultSlot || !slot.mayPlace(stack)
-                    || (r.put && !r.covers(slot.index))) {
+                    || (r.put && !r.covers(slot.index))
+                    || (slot instanceof FurnaceFuelSlot && stack.is(Items.BUCKET))) {
                 continue;
             }
             ItemStack there = slot.getItem();

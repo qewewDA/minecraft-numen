@@ -11,6 +11,8 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 面板看的会话记录:翻页取回的老行加上实时推来的新行,一行不重不漏。 */
@@ -60,6 +62,28 @@ class TranscriptsTest {
         transcripts.live(A, NOW, List.of(line("a3", 3000, new ConvoState.Msg.User("<query>三</query>"))));
 
         assertEquals(2, transcripts.entries(G).size(), "同一行编号只收一次");
+    }
+
+    @Test
+    void theSnapshotChangesOnlyWhenRowsChangeAndOlderSnapshotsStayIntact() {
+        var msg = new ConvoState.Msg.User("<query>hi</query>");
+        var second = entry(A, "a2", 2000, msg);
+        transcripts.page(G, List.of(second), "c", true, NOW);
+        var original = transcripts.entries(G);
+        assertThrows(UnsupportedOperationException.class, original::clear);
+        transcripts.live(A, NOW, List.of(line("a2", 2000, msg)));
+        transcripts.page(G, List.of(second), "c2", true, NOW);
+        assertSame(original, transcripts.entries(G));
+
+        transcripts.live(A, NOW, List.of(line("a3", 3000, msg)));
+        var newer = transcripts.entries(G);
+        assertSame(newer, transcripts.entries(G));
+        transcripts.page(G, List.of(entry(A, "a1", 1000, msg)), "", false, NOW);
+        assertEquals(3, transcripts.entries(G).size());
+        assertEquals(2, newer.size());
+        assertEquals(List.of(second), original);
+        transcripts.live(A, UUID.randomUUID(), List.of());
+        assertTrue(transcripts.entries(G).isEmpty());
     }
 
     @Test

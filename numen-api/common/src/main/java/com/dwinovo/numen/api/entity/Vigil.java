@@ -37,6 +37,9 @@ public final class Vigil {
 
     /** 这个对象从此留意:它被移出世界时说一声。 */
     public void follow(Entity entity) {
+        if (entity == null) {
+            return;
+        }
         if (!(entity instanceof Player)) {
             focus.put(entity.getUUID(), entity);
         }

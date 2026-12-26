@@ -71,13 +71,21 @@ public final class DropCompanionTask extends AbstractCompanionTask<DropItemsTask
         // direction with vanilla motion + pickup delay and fires the drop event (mods watching item
         // tosses see it) — instead of hand-building an ItemEntity with a made-up velocity.
         Optional<Stacks.Pick> pick = Stacks.pick(inv, r.which);
-        dropped = Math.min(r.count, pick.map(Stacks.Pick::count).orElse(0));
-        int remaining = dropped;
+        int planned = Math.min(r.count, pick.map(Stacks.Pick::count).orElse(0));
+        int remaining = planned;
+        int actual = 0;
         for (int slot : pick.map(Stacks.Pick::slots).orElse(List.of())) {
             if (remaining <= 0) break;
             ItemStack out = inv.removeItem(slot, Math.min(inv.getItem(slot).getCount(), remaining));
+            if (out.isEmpty()) continue;
             remaining -= out.getCount();
+            actual += out.getCount();
             player.drop(out, false);
+        }
+        dropped = actual;
+        if (dropped <= 0) {
+            fail("no " + r.label + " in inventory to drop", FailureType.NO_MATERIAL);
+            return TaskState.FAILED;
         }
         inv.setChanged();
         what = pick.map(p -> StackLabel.brief(player, p.sample())).orElse(r.label);

@@ -3,12 +3,15 @@ package com.dwinovo.numen.api.db;
 import com.dwinovo.numen.api.store.StoreException;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -63,14 +66,20 @@ final class Session implements Tx {
 
     /** 这张表此刻有没有这一列。名字不分大小写地比:没加引号的标识,各家数据库存成的大小写不一样。 */
     private boolean hasColumn(String table, String column) {
-        try (ResultSet columns = connection.getMetaData().getColumns(connection.getCatalog(), connection.getSchema(), null, null)) {
-            while (columns.next()) {
-                if (table.equalsIgnoreCase(columns.getString("TABLE_NAME"))
-                        && column.equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
-                    return true;
+        try {
+            DatabaseMetaData meta = connection.getMetaData();
+            String tablePattern = meta.storesUpperCaseIdentifiers()
+                    ? table.toUpperCase(Locale.ROOT)
+                    : meta.storesLowerCaseIdentifiers() ? table.toLowerCase(Locale.ROOT) : table;
+            try (ResultSet columns = meta.getColumns(connection.getCatalog(), connection.getSchema(), tablePattern, null)) {
+                while (columns.next()) {
+                    if (table.equalsIgnoreCase(columns.getString("TABLE_NAME"))
+                            && column.equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
+                        return true;
+                    }
                 }
+                return false;
             }
-            return false;
         } catch (SQLException e) {
             throw new StoreException("Could not read the columns of " + table, e);
         }
@@ -84,7 +93,11 @@ final class Session implements Tx {
                 Rows row = new RowView(rs);
                 List<T> out = new ArrayList<>();
                 while (rs.next()) {
-                    out.add(mapper.apply(row));
+                    T value = mapper.apply(row);
+                    if (value == null) {
+                        throw new StoreException("Query mapper returned null: " + sql);
+                    }
+                    out.add(value);
                 }
                 return out;
             }
@@ -104,7 +117,7 @@ final class Session implements Tx {
 
     @Override
     public void afterCommit(Runnable callback) {
-        afterCommit.add(callback);
+        afterCommit.add(Objects.requireNonNull(callback, "afterCommit callback must not be null"));
     }
 
     /** 参数按 Java 类型绑;布尔存成整数,因为不是每家数据库都有同样的布尔列。 */

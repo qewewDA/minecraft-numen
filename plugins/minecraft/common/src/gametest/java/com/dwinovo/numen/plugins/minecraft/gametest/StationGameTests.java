@@ -24,6 +24,155 @@ import static com.dwinovo.numen.plugins.minecraft.gametest.GameTestKit.*;
  * 交回的值,和做完之后她面前没有开着的界面。
  */
 public class StationGameTests {
+    @GameTest(template = "floor16", timeoutTicks = 300, batch = "numen_station")
+    public static void pal_copies_taught_cells_and_protects_original(GameTestHelper helper) {
+        BlockPos first=place(helper,new BlockPos(3,2,6),Blocks.COBBLESTONE);
+        place(helper,new BlockPos(3,2,7),Blocks.COBBLESTONE);
+        BlockPos empty=helper.absolutePos(new BlockPos(5,2,4));
+        NumenPlayer her=spawnAt(helper,"pal_build",new BlockPos(3,2,4),false);
+        her.getInventory().add(new ItemStack(Items.COBBLESTONE,2));
+        ToolRun run=lua(her,com.dwinovo.numen.plugins.minecraft.partner.FieldSamples.copy(her,first,empty));
+        succeedWhen(helper,()->{
+            helper.assertTrue(run.done() && run.ranToTheEnd(),"copy failed "+run.receipt());
+            for (var pos:java.util.List.of(first,first.south(),empty,empty.south()))
+                helper.assertTrue(helper.getLevel().getBlockState(pos).is(Blocks.COBBLESTONE),"missing at "+pos);
+            helper.assertTrue(her.getInventory().countItem(Items.COBBLESTONE)==0,"wrong material count");
+            CompanionFactory.despawn(helper.getLevel().getServer(),her);
+        });
+    }
+
+    @GameTest(template = "floor16", timeoutTicks = 240, batch = "numen_station")
+    public static void pal_places_a_plain_torch(GameTestHelper helper) {
+        place(helper,new BlockPos(4,1,4),Blocks.STONE);
+        var spot=helper.absolutePos(new BlockPos(4,2,4));
+        var her=spawnAt(helper,"pal_light",new BlockPos(3,2,4),false);
+        her.getInventory().add(new ItemStack(Items.TORCH,2));
+        ToolRun run=lua(her,com.dwinovo.numen.plugins.minecraft.partner.FieldSamples.lighting(spot));
+        succeedWhen(helper,()->{
+            helper.assertTrue(run.done() && run.ranToTheEnd(),"lighting failed "+run.receipt());
+            helper.assertTrue(helper.getLevel().getBlockState(spot).is(Blocks.TORCH),"torch missing "+run.receipt());
+            helper.assertTrue(her.getInventory().countItem(Items.TORCH)==1,"one torch should be used");
+            CompanionFactory.despawn(helper.getLevel().getServer(),her);
+        });
+    }
+
+    @GameTest(template = "floor16", timeoutTicks = 280, batch = "numen_station")
+    public static void pal_sort_never_withdraws_when_named_items_inflate_the_count(GameTestHelper helper) {
+        BlockPos store=place(helper,new BlockPos(5,2,4),Blocks.BARREL);
+        var her=spawnAt(helper,"pal_deposit",new BlockPos(3,2,4),false);
+        her.getInventory().add(new ItemStack(Items.BREAD,4));
+        her.getInventory().add(new ItemStack(Items.BREAD,5).setHoverName(net.minecraft.network.chat.Component.literal("gift")));
+        String op=com.dwinovo.numen.plugins.minecraft.partner.FieldSamples.store(her,store);
+        ToolRun run=lua(her,("""
+                minecraft.stock_rule("bread",%s,2)
+                local function deposit() %s end
+                local moved=deposit()
+                minecraft.stock_rule("bread",%s,6)
+                return moved.."/"..deposit()
+                """).formatted(xyz(store),op,xyz(store)));
+        succeedWhen(helper,()->{
+            helper.assertTrue(run.done() && run.ranToTheEnd() && run.receipt().contains("2/0"),"deposit "+run.receipt());
+            var barrel=(net.minecraft.world.Container)helper.getLevel().getBlockEntity(store);
+            helper.assertTrue(barrel!=null && barrel.countItem(Items.BREAD)==2,"unexpected withdrawal");
+            helper.assertTrue(her.getInventory().countItem(Items.BREAD)==7,"wrong personal inventory");
+            CompanionFactory.despawn(helper.getLevel().getServer(),her);
+        });
+    }
+
+
+    private static net.minecraft.server.level.ServerPlayer palOwner(NumenPlayer her) {
+        var level=her.serverLevel();
+        var owner=new net.minecraft.server.level.ServerPlayer(level.getServer(),level,
+                new com.mojang.authlib.GameProfile(her.getOwnerUuid(),"pal_owner"));
+        owner.setPos(her.position());
+        her.setOnGround(true);
+        return owner;
+    }
+
+    @GameTest(template = "floor16", timeoutTicks = 340, batch = "numen_station")
+    public static void pal_iron_set_is_quoted_once_and_costs_24(GameTestHelper helper) {
+        place(helper,new BlockPos(5,2,4),Blocks.CRAFTING_TABLE);
+        var her=spawnAt(helper,"pal_smith",new BlockPos(3,2,4),false);
+        var owner=palOwner(her);
+        var pal=new com.dwinovo.numen.plugins.minecraft.partner.SoloPartner();
+        her.getInventory().add(new ItemStack(Items.IRON_INGOT,32));
+        var preview=pal.command(owner,her,"制作 铁甲",true);
+        helper.assertTrue(preview.program()==null && her.getInventory().countItem(Items.IRON_INGOT)==32,"preview spent items");
+        var go=pal.command(owner,her,"确认制作",true);
+        helper.assertTrue(go.program()!=null,"no quote "+preview.text()+" "+go.text());
+        helper.assertTrue(pal.command(owner,her,"confirm",true).program()==null,"approval reused");
+        var run=lua(her,go.program());
+        succeedWhen(helper,()->{
+            helper.assertTrue(run.done() && run.ranToTheEnd(),"craft failed "+run.receipt());
+            helper.assertTrue(her.getInventory().countItem(Items.IRON_INGOT)==8,"wrong cost "+run.receipt());
+            for(var armor:java.util.List.of(Items.IRON_HELMET,Items.IRON_CHESTPLATE,Items.IRON_LEGGINGS,Items.IRON_BOOTS))
+                helper.assertTrue(her.getInventory().countItem(armor)==1,"missing "+armor);
+            helper.assertTrue(her.containerMenu==her.inventoryMenu,"menu left open");
+            var returned=run.outcome.get().returned();
+            helper.assertTrue(returned instanceof Number n && n.intValue()==4,"wrong count "+returned);
+            helper.assertTrue(pal.finished(true,returned)!=null && pal.finished(true,returned)==null,"duplicate receipt");
+            pal.close();
+            CompanionFactory.despawn(helper.getLevel().getServer(),her);
+        });
+    }
+
+    @GameTest(template = "floor16", timeoutTicks = 180, batch = "numen_station")
+    public static void pal_live_inventory_and_changed_approvals(GameTestHelper helper) {
+        var her=spawnAt(helper,"pal_quote",new BlockPos(3,2,4),false);
+        var owner=palOwner(her);
+        var pal=new com.dwinovo.numen.plugins.minecraft.partner.SoloPartner();
+        owner.getInventory().add(new ItemStack(Items.IRON_INGOT,5));
+        her.getInventory().add(new ItemStack(Items.IRON_INGOT,19));
+        var arg=(net.minecraft.network.chat.contents.TranslatableContents)pal.answer(owner,her,"count minecraft:iron_ingot").getContents();
+        helper.assertTrue(arg.getArgs()[1].equals(5) && arg.getArgs()[2].equals(19) && arg.getArgs()[3].equals(24),"wrong count");
+        helper.assertTrue(pal.answer(owner,her,"armor")!=null && pal.answer(owner,her,"confirm")==null && !pal.observing(),"read armed action");
+        pal.command(owner,her,"craft armor",true);
+        helper.assertTrue(pal.command(owner,her,"confirm",true).program()==null,"borrowed owner materials");
+        her.getInventory().add(new ItemStack(Items.OAK_PLANKS,4));
+        pal.command(owner,her,"craft crafting_table",true);
+        pal.command(owner,her,"cancel",true);
+        helper.assertTrue(pal.command(owner,her,"confirm",true).program()==null,"cancel was ignored");
+        pal.command(owner,her,"craft crafting_table",true);
+        for(var stack:her.getInventory().items) if(stack.is(Items.OAK_PLANKS))
+            stack.setHoverName(net.minecraft.network.chat.Component.literal("keep"));
+        helper.assertTrue(pal.command(owner,her,"confirm",true).program()==null,"spent named ingredients");
+        for(var stack:her.getInventory().items) if(stack.is(Items.OAK_PLANKS)) stack.resetHoverName();
+        pal.command(owner,her,"craft crafting_table",true);
+        var approved=pal.command(owner,her,"confirm",true);
+        helper.assertTrue(approved.program()!=null,"personal grid rejected "+approved.text());
+        var run=lua(her,approved.program());
+        succeedWhen(helper,()->{
+            helper.assertTrue(run.done() && run.ranToTheEnd(),"craft failed "+run.receipt());
+            helper.assertTrue(her.getInventory().countItem(Items.CRAFTING_TABLE)==1
+                    && her.getInventory().countItem(Items.OAK_PLANKS)==0,"workbench missing "+run.receipt());
+            helper.assertTrue(owner.getInventory().countItem(Items.IRON_INGOT)==5,"owner inventory changed");
+            pal.close();
+            CompanionFactory.despawn(helper.getLevel().getServer(),her);
+        });
+    }
+
+    @GameTest(template = "floor16", timeoutTicks = 160, batch = "numen_station")
+    public static void pal_rechecks_materials_after_confirmation(GameTestHelper helper) {
+        place(helper,new BlockPos(5,2,4),Blocks.CRAFTING_TABLE);
+        var her=spawnAt(helper,"pal_recheck",new BlockPos(3,2,4),false);
+        var owner=palOwner(her);
+        var pal=new com.dwinovo.numen.plugins.minecraft.partner.SoloPartner();
+        her.getInventory().add(new ItemStack(Items.OAK_PLANKS,8));
+        pal.command(owner,her,"craft chest",true);
+        var go=pal.command(owner,her,"confirm",true);
+        helper.assertTrue(go.program()!=null,"unable to preview a chest "+go.text());
+        for(int i=0;i<36;i++) if(her.getInventory().getItem(i).is(Items.OAK_PLANKS))
+            her.getInventory().setItem(i,new ItemStack(Items.BIRCH_PLANKS,8));
+        var run=lua(her,go.program());
+        succeedWhen(helper,()->{
+            helper.assertTrue(run.done() && run.ranToTheEnd(),"did not return partial receipt "+run.receipt());
+            helper.assertTrue(run.outcome.get().returned() instanceof Number n && n.intValue()==0,"wrong receipt");
+            helper.assertTrue(her.getInventory().countItem(Items.CHEST)==0 &&
+                    her.getInventory().countItem(Items.BIRCH_PLANKS)==8,"used an unapproved substitute");
+            pal.close();
+            CompanionFactory.despawn(helper.getLevel().getServer(),her);
+        });
+    }
 
     /** 这一批的前置:和平难度 + 正午。 */
     @BeforeBatch(batch = "numen_station")
@@ -426,6 +575,137 @@ public class StationGameTests {
             helper.assertTrue(data != null && data.scale == 1, "her map is not at scale 1");
             helper.assertTrue(companion.getInventory().countItem(Items.PAPER) == 0, "the paper was not used");
             helper.assertTrue(companion.containerMenu == companion.inventoryMenu, "the cartography table was left open");
+            CompanionFactory.despawn(helper.getLevel().getServer(), companion);
+        });
+    }
+
+    /** 专用箱规则双向搬运，带名字的一叠留在原处。 */
+    @GameTest(template = "floor16", timeoutTicks = 300, batch = "numen_station")
+    public static void stock_routes_move_only_plain_stacks(GameTestHelper helper) {
+        BlockPos store = place(helper, new BlockPos(5, 2, 4), Blocks.BARREL);
+        NumenPlayer companion = spawnAt(helper, "gametest_stock", new BlockPos(3, 2, 4), false);
+        var inventory = companion.getInventory();
+        inventory.add(new ItemStack(Items.BREAD, 7));
+        inventory.add(new ItemStack(Items.BREAD, 2).setHoverName(net.minecraft.network.chat.Component.literal("gift")));
+        ToolRun run = lua(companion, """
+                local chest = %s
+                minecraft.stock_rule("bread", chest, 2)
+                local a = minecraft.sort_stock()
+                minecraft.stock_rule("bread", chest, 4)
+                local b = minecraft.sort_stock()
+                local c = minecraft.sort_stock()
+                minecraft.forget_stock("bread")
+                return a[1].put .. "/" .. b[1].took .. "/" .. #c
+                """.formatted(xyz(store)));
+        succeedWhen(helper, () -> {
+            helper.assertTrue(run.done(), "stock program has not finished");
+            helper.assertTrue(run.ranToTheEnd() && run.receipt().contains("5/2/0"), "unexpected transfer: " + run.receipt());
+            helper.assertTrue(inventory.countItem(Items.BREAD) == 6, "backpack balance is wrong");
+            helper.assertTrue(inventory.items.stream().anyMatch(s -> s.is(Items.BREAD) && s.hasCustomHoverName()
+                    && s.getCount() == 2), "named bread was deposited");
+            var barrel = (net.minecraft.world.Container) helper.getLevel().getBlockEntity(store);
+            helper.assertTrue(barrel != null && barrel.countItem(Items.BREAD) == 3, "wrong number left in barrel");
+            helper.assertTrue(companion.containerMenu == companion.inventoryMenu, "barrel left open");
+            CompanionFactory.despawn(helper.getLevel().getServer(), companion);
+        });
+    }
+
+    /** 同一工单中途退出、接续、再跑，成品与余料各只交付一次。 */
+    @GameTest(template = "floor16", timeoutTicks = 500, batch = "numen_station")
+    public static void order_resumes_armor_and_deposits_only_the_remainder(GameTestHelper helper) {
+        BlockPos chest = place(helper, new BlockPos(5, 2, 4), Blocks.BARREL);
+        BlockPos bench = place(helper, new BlockPos(3, 2, 6), Blocks.CRAFTING_TABLE);
+        NumenPlayer companion = spawnAt(helper, "gametest_order", new BlockPos(3, 2, 4), false);
+        var inv = companion.getInventory();
+        inv.add(new ItemStack(Items.IRON_INGOT, 32));
+        ToolRun run = lua(companion, """
+                local products = {"iron_helmet","iron_chestplate","iron_leggings","iron_boots"}
+                local q = minecraft.queue_order("east", "iron_ingot", 32, products, %s, {bench=%s})
+                local a = minecraft.run_order("east",2)
+                local b = minecraft.run_order("east",8)
+                local c = minecraft.run_order("east",8)
+                local review = minecraft.inspect_order("east")
+                return q.cost .. "/" .. a.review.order.made .. "/" .. b.action .. "/" .. c.action
+                  .. "/" .. review.order.put .. "/" .. tostring(review.verified)
+                """.formatted(xyz(chest), xyz(bench)));
+        succeedWhen(helper, () -> {
+            helper.assertTrue(run.done(), "order still running");
+            helper.assertTrue(run.ranToTheEnd() && run.receipt().contains("24/2/done/done/8/true"),
+                    "order receipt: " + run.receipt());
+            for (var item : java.util.List.of(Items.IRON_HELMET, Items.IRON_CHESTPLATE,
+                    Items.IRON_LEGGINGS, Items.IRON_BOOTS)) {
+                helper.assertTrue(inv.countItem(item) == 1, "wrong armor count for " + item);
+            }
+            helper.assertTrue(inv.countItem(Items.IRON_INGOT) == 0, "unexpected iron in pack");
+            var barrel = (net.minecraft.world.Container) helper.getLevel().getBlockEntity(chest);
+            helper.assertTrue(barrel != null && barrel.countItem(Items.IRON_INGOT) == 8, "wrong iron in barrel");
+            helper.assertTrue(companion.containerMenu == companion.inventoryMenu, "container left open");
+            CompanionFactory.despawn(helper.getLevel().getServer(), companion);
+        });
+    }
+
+    /** 31 锭从授权库取，最后 1 锭由专用炉冶炼。目标箱已有的 3 锭不能算作交货。 */
+    @GameTest(template = "floor16", timeoutTicks = 900, batch = "numen_station")
+    public static void order_combines_stock_and_furnace_without_duplicate_delivery(GameTestHelper helper) {
+        BlockPos source = place(helper, new BlockPos(2, 2, 4), Blocks.BARREL);
+        BlockPos chest = place(helper, new BlockPos(5, 2, 4), Blocks.BARREL);
+        BlockPos furnace = place(helper, new BlockPos(3, 2, 2), Blocks.FURNACE);
+        BlockPos bench = place(helper, new BlockPos(3, 2, 6), Blocks.CRAFTING_TABLE);
+        var stock = (net.minecraft.world.Container) helper.getLevel().getBlockEntity(source);
+        var target = (net.minecraft.world.Container) helper.getLevel().getBlockEntity(chest);
+        stock.setItem(0, new ItemStack(Items.IRON_INGOT, 31));
+        target.setItem(0, new ItemStack(Items.IRON_INGOT, 3));
+        var companion = spawnAt(helper, "gt_order_smelt", new BlockPos(3, 2, 4), false);
+        var inv = companion.getInventory();
+        inv.add(new ItemStack(Items.RAW_IRON));
+        inv.add(new ItemStack(Items.COAL));
+        ToolRun run = lua(companion, """
+                minecraft.stock_rule("iron_ingot", %s, 1)
+                local armor = {"iron_helmet","iron_chestplate","iron_leggings","iron_boots"}
+                minecraft.queue_order("batch", "iron_ingot", 32, armor, %s, {bench=%s, furnace=%s, stock=true})
+                local progress = minecraft.run_order("batch", 3)
+                local done = minecraft.run_order("batch", 16)
+                local confirm = minecraft.run_order("batch", 1)
+                return progress.action .. "/" .. done.action .. "/" .. confirm.review.order.put
+                    .. "/" .. tostring(confirm.review.verified)
+                """.formatted(xyz(source), xyz(chest), xyz(bench), xyz(furnace)));
+        succeedWhen(helper, () -> {
+            helper.assertTrue(run.done(), "supply and smelt still running");
+            helper.assertTrue(run.ranToTheEnd() && run.receipt().contains("wait/done/8/true"), "supply and smelt: " + run.receipt());
+            helper.assertTrue(stock.isEmpty() && target.countItem(Items.IRON_INGOT) == 11, "wrong net delivery");
+            for (var piece : java.util.List.of(Items.IRON_HELMET, Items.IRON_CHESTPLATE, Items.IRON_LEGGINGS, Items.IRON_BOOTS)) {
+                helper.assertTrue(inv.countItem(piece) == 1, "wrong product count for " + piece);
+            }
+            helper.assertTrue(inv.countItem(Items.RAW_IRON) + inv.countItem(Items.IRON_INGOT)
+                    + inv.countItem(Items.COAL) == 0, "unexpected materials left over");
+            helper.assertTrue(companion.containerMenu == companion.inventoryMenu, "station left open");
+            CompanionFactory.despawn(helper.getLevel().getServer(), companion);
+        });
+    }
+
+    /** 维修工程只能补空缺，原图和被占用的格子保持原样。 */
+    @GameTest(template = "floor16", timeoutTicks = 300, batch = "numen_station")
+    public static void project_preview_and_repair_leave_occupied_cells_intact(GameTestHelper helper) {
+        BlockPos stone = place(helper, new BlockPos(5, 2, 4), Blocks.STONE);
+        BlockPos empty = stone.east();
+        NumenPlayer companion = spawnAt(helper, "gametest_patch", new BlockPos(3, 2, 4), false);
+        companion.getInventory().add(new ItemStack(Items.COBBLESTONE,2));
+        ToolRun run = lua(companion, """
+                local a,b = %s,%s
+                minecraft.plan_build("wall",{{name="cobblestone",pos=a},{name="cobblestone",pos=b}})
+                local before = minecraft.preview_project("wall")
+                local patch = minecraft.plan_repair("wall","patch",b,a)
+                local done = minecraft.run_project("patch")
+                local after = minecraft.preview_project("wall")
+                return before.occupied .. "/" .. before.missing .. "/" .. patch.total .. "/"
+                    .. tostring(done.project.finished) .. "/" .. after.actual .. "/" .. after.project.completed
+                """.formatted(xyz(stone), xyz(empty)));
+        succeedWhen(helper, () -> {
+            helper.assertTrue(run.done(), "repair still running");
+            helper.assertTrue(run.ranToTheEnd() && run.receipt().contains("1/1/1/true/1/0"), "repair: " + run.receipt());
+            helper.assertTrue(helper.getLevel().getBlockState(stone).is(Blocks.STONE), "original replaced");
+            helper.assertTrue(helper.getLevel().getBlockState(empty).is(Blocks.COBBLESTONE), "missing repair");
+            helper.assertTrue(companion.getInventory().countItem(Items.COBBLESTONE) == 1, "wrong material cost");
             CompanionFactory.despawn(helper.getLevel().getServer(), companion);
         });
     }

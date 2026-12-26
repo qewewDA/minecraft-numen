@@ -4,11 +4,15 @@ import com.dwinovo.numen.api.db.Reads;
 import com.dwinovo.numen.api.db.Rows;
 import com.dwinovo.numen.api.db.Tx;
 
+import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 申请:一条申请 = 通过之后要发生的事({@link Action})+ 还差哪几边点头。所有动作走同一条路:
@@ -22,6 +26,7 @@ import java.util.Optional;
 public final class Requests {
 
     private static final String COLUMNS = "id, action_code, chat, subject_kind, subject_id, object_kind, object_id, initiator, created_at";
+    private static final int QUERY_BATCH = 500;
 
     private Requests() {
     }
@@ -48,7 +53,7 @@ public final class Requests {
         }
         action.check(tx, directory, initiator);
         Action stored = action.canonical();
-        if (load(tx, "").stream().anyMatch(pending -> pending.action().equals(stored))) {
+        if (hasPending(tx, stored)) {
             throw new Refusal(Reason.ALREADY_PENDING, "the same " + stored.code() + " request is already waiting");
         }
         List<Consent.Side> sides = action.sides(tx);
@@ -147,9 +152,19 @@ public final class Requests {
 
     /** 还在等这个人点头的申请:他至少决定着其中一边。 */
     public static List<Request> awaiting(Reads reads, Directory directory, String person) {
-        return load(reads, "").stream()
+        List<Request> pending = load(reads, "");
+        Set<String> groupIds = new LinkedHashSet<>();
+        for (Request request : pending) {
+            for (Consent.Side side : request.remaining()) {
+                if (side.type() == Consent.Side.Type.GROUP) {
+                    groupIds.add(side.id());
+                }
+            }
+        }
+        Map<String, String> groupOwners = groupOwners(reads, groupIds);
+        return pending.stream()
                 .filter(request -> request.remaining().stream()
-                        .anyMatch(side -> Consent.decider(reads, directory, side).equals(person)))
+                        .anyMatch(side -> decider(directory, groupOwners, side).equals(person)))
                 .toList();
     }
 
@@ -159,6 +174,66 @@ public final class Requests {
     }
 
     // ---------------------------------------------------------------- 内部
+
+    /** 按规范化后的动作六列精准查重;可空列用 IS NULL / = ? 精确匹配。 */
+    private static boolean hasPending(Reads reads, Action action) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT 1 FROM social_requests WHERE action_code = ? AND subject_kind = ? AND subject_id = ?");
+        List<Object> params = new ArrayList<>(6);
+        params.add(action.code());
+        params.add(Codec.kind(action.subject()));
+        params.add(action.subject().id());
+        matchNullable(sql, params, "chat", action.chat());
+        matchNullable(sql, params, "object_kind", Codec.kind(action.object()));
+        matchNullable(sql, params, "object_id", Codec.id(action.object()));
+        sql.append(" LIMIT 1");
+        return reads.queryOne(sql.toString(), r -> 1, params.toArray()).isPresent();
+    }
+
+    private static void matchNullable(StringBuilder sql, List<Object> params, String column, String value) {
+        if (value == null) {
+            sql.append(" AND ").append(column).append(" IS NULL");
+        } else {
+            sql.append(" AND ").append(column).append(" = ?");
+            params.add(value);
+        }
+    }
+
+    /** 一次(分批)取回涉及的群的群主,避免逐条调用 decider 产生 N+1 查询。 */
+    private static Map<String, String> groupOwners(Reads reads, Set<String> chatIds) {
+        Map<String, String> owners = new HashMap<>();
+        if (chatIds.isEmpty()) {
+            return owners;
+        }
+        List<String> ids = new ArrayList<>(chatIds);
+        for (int from = 0; from < ids.size(); from += QUERY_BATCH) {
+            List<String> batch = ids.subList(from, Math.min(from + QUERY_BATCH, ids.size()));
+            String marks = String.join(", ", Collections.nCopies(batch.size(), "?"));
+            for (Map.Entry<String, String> entry : reads.query(
+                    "SELECT id, owner_id FROM social_chats WHERE id IN (" + marks + ")",
+                    r -> new AbstractMap.SimpleImmutableEntry<>(r.getString("id"), r.getString("owner_id")),
+                    batch.toArray())) {
+                if (entry.getKey() != null && entry.getValue() != null) {
+                    owners.put(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        return owners;
+    }
+
+    private static String decider(Directory directory, Map<String, String> groupOwners, Consent.Side side) {
+        return switch (side.type()) {
+            case PERSON -> side.id();
+            case COMPANION -> directory.ownerOf(side.id());
+            case GROUP -> {
+                String owner = groupOwners.get(side.id());
+                if (owner == null) {
+                    throw new Refusal(Reason.UNKNOWN_CHAT, "no chat '" + side.id() + "'");
+                }
+                yield owner;
+            }
+        };
+    }
 
     private static Request require(Reads reads, String id) {
         return get(reads, id).orElseThrow(() -> new Refusal(Reason.UNKNOWN_REQUEST, "no request '" + id + "'"));

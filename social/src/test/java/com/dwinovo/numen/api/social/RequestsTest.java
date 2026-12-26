@@ -280,4 +280,71 @@ class RequestsTest {
             assertTrue(isMember(db, "g", person(CAROL)));
         }
     }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void duplicateCheckDistinguishesActionChatNullabilityAndPartyKind(Engine engine, @TempDir Path dir) throws Exception {
+        try (TestDb db = new TestDb(engine, dir, Social.SCHEMA)) {
+            group(db, "g1", ALICE, person(BOB));
+            group(db, "g2", ALICE, person(BOB));
+            db.run(tx -> {
+                Groups.setApproval(tx, DIRECTORY, "g1", ALICE, true, NOW);
+                Groups.setApproval(tx, DIRECTORY, "g2", ALICE, true, NOW);
+            });
+
+            // 同一群里同编号的人与同伴分别属于 INVITE(PERSON) 与 BRING(COMPANION),互不算重复
+            open(db, "inv1", ALICE, new InviteToGroup("g1", "maidC"));
+            open(db, "bring1", BOB, new BringCompanion("g1", "maidC"));
+            open(db, "inv2", ALICE, new InviteToGroup("g2", "maidC"));
+            assertRefused(Reason.ALREADY_PENDING, () -> open(db, "dupInv", BOB, new InviteToGroup("g1", "maidC")));
+            assertRefused(Reason.ALREADY_PENDING, () -> open(db, "dupBring", BOB, new BringCompanion("g1", "maidC")));
+
+            // chat 为空的 MakeContacts:不同 object_kind 互不算重复,反向发起同一对算重复
+            open(db, "c1", ALICE, new MakeContacts(MAID_A, MAID_C));
+            open(db, "c2", ALICE, new MakeContacts(MAID_A, person("maidC")));
+            assertRefused(Reason.ALREADY_PENDING, () -> open(db, "dupC1", BOB, new MakeContacts(MAID_C, MAID_A)));
+            assertRefused(Reason.ALREADY_PENDING, () -> open(db, "dupC2", ALICE, new MakeContacts(MAID_A, person("maidC"))));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void awaitingResolvesMultipleGroupsOwnersAndTracksOwnershipTransfers(Engine engine, @TempDir Path dir) throws Exception {
+        try (TestDb db = new TestDb(engine, dir, Social.SCHEMA)) {
+            group(db, "g1", ALICE, person(BOB));
+            group(db, "g2", ALICE, person(BOB), person(CAROL));
+            group(db, "g3", BOB, person(ALICE));
+            db.run(tx -> {
+                Groups.setApproval(tx, DIRECTORY, "g1", ALICE, true, NOW);
+                Groups.setApproval(tx, DIRECTORY, "g2", ALICE, true, NOW);
+                Groups.setApproval(tx, DIRECTORY, "g3", BOB, true, NOW);
+            });
+
+            open(db, "r1", BOB, new InviteToGroup("g1", CAROL));
+            open(db, "r2", BOB, new BringCompanion("g2", "maidC"));
+            open(db, "r3", ALICE, new BringCompanion("g3", "maidA"));
+            open(db, "r4", ALICE, new MakeContacts(MAID_A, person(CAROL)));
+
+            assertEquals(List.of("r1", "r2"), db.read(r -> Requests.awaiting(r, DIRECTORY, ALICE)).stream().map(Request::id).toList());
+            assertEquals(List.of("r3"), db.read(r -> Requests.awaiting(r, DIRECTORY, BOB)).stream().map(Request::id).toList());
+            assertEquals(List.of("r1", "r4"), db.read(r -> Requests.awaiting(r, DIRECTORY, CAROL)).stream().map(Request::id).toList());
+
+            db.run(tx -> Groups.transfer(tx, "g2", ALICE, CAROL, NOW));
+            assertEquals(List.of("r1"), db.read(r -> Requests.awaiting(r, DIRECTORY, ALICE)).stream().map(Request::id).toList());
+            assertEquals(List.of("r1", "r2", "r4"), db.read(r -> Requests.awaiting(r, DIRECTORY, CAROL)).stream().map(Request::id).toList());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void awaitingThrowsUnknownChatWhenGroupOwnerIsNull(Engine engine, @TempDir Path dir) throws Exception {
+        try (TestDb db = new TestDb(engine, dir, Social.SCHEMA)) {
+            group(db, "g", ALICE, person(BOB));
+            db.run(tx -> Groups.setApproval(tx, DIRECTORY, "g", ALICE, true, NOW));
+            open(db, "r1", BOB, new BringCompanion("g", "maidC"));
+            db.run(tx -> tx.update("UPDATE social_chats SET owner_id = NULL WHERE id = ?", "g"));
+
+            assertRefused(Reason.UNKNOWN_CHAT, () -> db.read(r -> Requests.awaiting(r, DIRECTORY, ALICE)));
+        }
+    }
 }

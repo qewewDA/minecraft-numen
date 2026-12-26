@@ -60,6 +60,9 @@ final class UsageCommand implements PopupCommand {
         public List<Readout.Line> lines() {
             Usage u = loop.usageTotals();
             List<Readout.Line> out = new ArrayList<>();
+            if (loop.partner().answered() > 0) {
+                out.add(Readout.Line.of(I18n.get("numen.pal.usage"), group(loop.partner().answered())));
+            }
             if (u.total() <= 0) {
                 out.add(Readout.Line.of(I18n.get(Keys.USAGE_NONE), I18n.get(Keys.USAGE_NONE_HINT)));
                 return out;

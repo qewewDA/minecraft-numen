@@ -26,13 +26,21 @@ final class ClientBook {
     /** 翻开主人的任务书,替她({@code companion})读;书还没从服务端同步过来时如实失败。 */
     static QuestBook read(UUID companion) {
         if (!ClientQuestFile.exists() || !FTBTeamsAPI.api().isClientManagerLoaded()) {
-            throw new ApiError(ErrorKind.FAILED, "Your owner's quest book has not loaded on their client yet "
-                    + "(FTB Quests sends it when they join the world).", null);
+            throw notLoaded();
         }
         ClientQuestFile file = ClientQuestFile.INSTANCE;
         TeamData team = file.selfTeamData;
         Player owner = FTBQuestsClient.getClientPlayer();
-        boolean herInTeam = FTBTeamsAPI.api().getClientManager().selfTeam().getMembers().contains(companion);
+        var selfTeam = FTBTeamsAPI.api().getClientManager().selfTeam();
+        if (team == null || owner == null || selfTeam == null) {
+            throw notLoaded();
+        }
+        boolean herInTeam = selfTeam.getMembers().contains(companion);
         return new QuestBook(file, team, owner.getUUID(), companion, herInTeam, team.getPinnedQuestIds(owner));
+    }
+
+    private static ApiError notLoaded() {
+        return new ApiError(ErrorKind.FAILED, "Your owner's quest book has not loaded on their client yet "
+                + "(FTB Quests sends it when they join the world).", null);
     }
 }

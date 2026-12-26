@@ -60,6 +60,17 @@ class PictureGateTest {
     }
 
     @Test
+    void compactChatShrinksLargeScreenshotsWithoutChangingTheNormalLimit() throws IOException {
+        Picture src = picture(flat(1600, 900), "png");
+        assertEquals(1600, decoded(admitted(PictureGate.admit(src)).picture()).getWidth());
+        Picture small = admitted(PictureGate.admitCompact(src)).picture();
+        assertEquals(1280, decoded(small).getWidth());
+        assertEquals(720, decoded(small).getHeight());
+        assertTrue(small.data().length <= 256 * 1024);
+        assertInstanceOf(Admission.Refused.class, PictureGate.admitCompact(new Picture("image/png", pngHeader(9000, 9000))));
+    }
+
+    @Test
     void aPictureWithinBothLimitsGoesThroughUntouched() throws IOException {
         Picture picture = picture(noise(PictureGate.MAX_EDGE, 40, BufferedImage.TYPE_INT_RGB), "jpeg");
 
@@ -183,5 +194,46 @@ class PictureGateTest {
 
         Admission.Refused refused = assertInstanceOf(Admission.Refused.class, admission);
         assertEquals("the picture could not be made small enough to send", refused.why());
+    }
+
+    @Test
+    void aPictureOverThePixelCapIsRefusedBeforeDecoding() throws IOException {
+        Picture png = picture(noise(20, 20, BufferedImage.TYPE_INT_RGB), "png");
+
+        Admission admission = PictureGate.admit(png, 10, PictureGate.MAX_BYTES, 100L);
+
+        Admission.Refused refused = assertInstanceOf(Admission.Refused.class, admission);
+        assertTrue(refused.why().contains("20x20"), refused.why());
+    }
+
+    @Test
+    void aHugePngHeaderIsRefusedWithoutDecodingPixels() throws IOException {
+        byte[] headerOnly = pngHeader(20_000, 20_000);
+
+        Admission admission = PictureGate.admit(new Picture("image/png", headerOnly));
+
+        Admission.Refused refused = assertInstanceOf(Admission.Refused.class, admission);
+        assertTrue(refused.why().contains("20000x20000"), refused.why());
+    }
+
+    private static byte[] pngHeader(int width, int height) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A});
+        byte[] ihdrData = new byte[13];
+        java.nio.ByteBuffer.wrap(ihdrData).putInt(width).putInt(height)
+                .put((byte) 8).put((byte) 2).put((byte) 0).put((byte) 0).put((byte) 0);
+        writeChunk(out, new byte[] {'I', 'H', 'D', 'R'}, ihdrData);
+        writeChunk(out, new byte[] {'I', 'E', 'N', 'D'}, new byte[0]);
+        return out.toByteArray();
+    }
+
+    private static void writeChunk(ByteArrayOutputStream out, byte[] type, byte[] data) throws IOException {
+        out.write(java.nio.ByteBuffer.allocate(4).putInt(data.length).array());
+        out.write(type);
+        out.write(data);
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(type);
+        crc.update(data);
+        out.write(java.nio.ByteBuffer.allocate(4).putInt((int) crc.getValue()).array());
     }
 }

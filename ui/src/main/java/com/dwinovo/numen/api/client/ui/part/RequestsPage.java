@@ -117,7 +117,7 @@ public final class RequestsPage {
         if (body > 0.02f) {
             s.pushAlpha(body);
             Avatar.plain(f, c.avatar(), "rq:" + c.id(), x + PAD_X, y + PAD_TOP + 1, FACE);
-            f.text("§l" + TextClip.fit(s, c.title(), textW), textX, NumenStyle.textTop(y + PAD_TOP, LINE_H), pal.text());
+            f.text("§l" + TextClip.fitWithin(s, c.title(), textW), textX, NumenStyle.textTop(y + PAD_TOP, LINE_H), pal.text());
             for (int i = 0; i < detail.size(); i++) {
                 f.text(detail.get(i), textX, NumenStyle.textTop(y + PAD_TOP + LINE_H * (i + 1), LINE_H), pal.text2());
             }
@@ -142,7 +142,7 @@ public final class RequestsPage {
             float a = 1f - body;
             boolean yes = c.outcome() == Outcome.ACCEPTED;
             f.icon(yes ? "check" : "x", x + 5, y + (DONE_H - 10) / 2f, 10, PanelPalette.fade(yes ? pal.ok() : pal.err(), a), 0f);
-            f.text(TextClip.fit(s, c.settled(), w - 5 - 10 - 5 - 5), x + 5 + 10 + 5, NumenStyle.textTop(y, DONE_H),
+            f.text(TextClip.fitWithin(s, c.settled(), w - 5 - 10 - 5 - 5), x + 5 + 10 + 5, NumenStyle.textTop(y, DONE_H),
                     PanelPalette.fade(pal.text2(), a));
         }
         f.popClip();
@@ -157,7 +157,7 @@ public final class RequestsPage {
                 () -> on.cancel(row.id()));
         int tx = x + PageKit.ROW_PAD_X + FACE + FACE_GAP, room = x + w - PageKit.ROW_PAD_X - bw - 6 - tx;
         int ty = NumenStyle.textTop(y, SENT_ROW_H, 2, LINE_H);
-        f.text(TextClip.fit(s, row.title(), room), tx, ty, pal.text());
-        f.text(TextClip.fit(s, row.waiting(), room), tx, ty + LINE_H, pal.text3());
+        f.text(TextClip.fitWithin(s, row.title(), room), tx, ty, pal.text());
+        f.text(TextClip.fitWithin(s, row.waiting(), room), tx, ty + LINE_H, pal.text3());
     }
 }

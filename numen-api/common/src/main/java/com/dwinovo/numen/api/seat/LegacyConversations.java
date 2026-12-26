@@ -31,15 +31,23 @@ public final class LegacyConversations implements Step {
 
     /** 旧会话文件所在的目录在 Numen 目录里的名字。 */
     private static final String DIRECTORY = "conversations";
+    /** 单批写入行数上限,避免大会话文件把全部记录一次攒在内存里。 */
+    private static final int IMPORT_BATCH = 256;
 
     private final LegacySavedData saved;
     private final Path conversations;
+    private final com.dwinovo.numen.api.home.Homes homes;
 
     /**
      * @param saved    世界存档的存档数据:旧名册在这里
      * @param numenDir 世界存档里的 Numen 目录:旧会话文件在它的 {@code conversations/} 下
      */
     public LegacyConversations(LegacySavedData saved, Path numenDir) {
+        this(saved, numenDir, null);
+    }
+
+    public LegacyConversations(LegacySavedData saved, Path numenDir, com.dwinovo.numen.api.home.Homes homes) {
+        this.homes = homes;
         this.saved = saved;
         this.conversations = numenDir.resolve(DIRECTORY);
     }
@@ -47,10 +55,22 @@ public final class LegacyConversations implements Step {
     @Override
     public void apply(Tx tx) {
         saved.read(RosterLegacy.DATA_NAME).ifPresent(roster -> {
-            for (Map.Entry<UUID, RosterLegacy.Old> companion : RosterLegacy.decode(roster).companions().entrySet()) {
+            RosterLegacy.Saved previous = RosterLegacy.decode(roster);
+            for (Map.Entry<UUID, RosterLegacy.Old> companion : previous.companions().entrySet()) {
                 UUID session = companion.getValue().conversation();
                 if (session != null) {
                     importSession(tx, companion.getKey().toString(), session.toString());
+                } else if (homes != null && homes.isHost(companion.getValue().entry().owner())) {
+                    // 本机聊天只属于房主和写下它的世界，联机玩家与专用服不读。
+                    String who = companion.getKey().toString();
+                    if (StreamBook.current(tx, who).isPresent()) continue;
+                    Path client = homes.server().dir().resolveSibling("companions").resolve(who);
+                    List<JsonObject> rows = Token3Chat.read(client, previous.worldId());
+                    if (!rows.isEmpty()) {
+                        String id = UUID.randomUUID().toString();
+                        StreamBook.begin(tx, who, id, System.currentTimeMillis());
+                        StreamBook.append(tx, id, rows.stream().map(HerRecord::newRow).toList());
+                    }
                 }
             }
         });
@@ -66,16 +86,23 @@ public final class LegacyConversations implements Step {
         if (!Files.isRegularFile(file)) {
             return;
         }
-        List<StreamBook.NewRow> rows = new ArrayList<>();
+        List<StreamBook.NewRow> batch = new ArrayList<>(IMPORT_BATCH);
+        int imported = 0;
         int skipped = 0;
-        try {
-            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+        try (var reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
                 if (line.isBlank()) {
                     continue;
                 }
                 try {
                     if (JsonParser.parseString(line) instanceof JsonObject row) {
-                        rows.add(HerRecord.newRow(row));
+                        batch.add(HerRecord.newRow(row));
+                        if (batch.size() >= IMPORT_BATCH) {
+                            StreamBook.append(tx, session, batch);
+                            imported += batch.size();
+                            batch.clear();
+                        }
                         continue;
                     }
                 } catch (JsonParseException unreadable) {
@@ -86,12 +113,14 @@ public final class LegacyConversations implements Step {
         } catch (IOException e) {
             throw new UncheckedIOException("Cannot read the conversation " + file, e);
         }
+        if (!batch.isEmpty()) {
+            StreamBook.append(tx, session, batch);
+            imported += batch.size();
+            batch.clear();
+        }
         if (skipped > 0) {
             Constants.LOG.warn("[numen-convo] skipped {} unreadable line(s) importing {}", skipped, file.getFileName());
         }
-        if (!rows.isEmpty()) {
-            StreamBook.append(tx, session, rows);
-        }
-        Constants.LOG.info("[numen-convo] imported {} row(s) of {} for {}", rows.size(), session, companion);
+        Constants.LOG.info("[numen-convo] imported {} row(s) of {} for {}", imported, session, companion);
     }
 }

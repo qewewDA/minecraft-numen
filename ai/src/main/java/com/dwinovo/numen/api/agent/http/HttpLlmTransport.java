@@ -5,22 +5,33 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandler;
-import java.net.http.HttpResponse.BodyHandlers;
-import java.net.http.HttpResponse.BodySubscribers;
+import java.net.http.HttpResponse.BodySubscriber;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Flow;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * HTTPS transport for OpenAI-protocol chat completions. Built on the JDK
@@ -59,6 +70,17 @@ public final class HttpLlmTransport {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(120);
 
+    static final int MAX_BUFFERED_RESPONSE_BYTES = 16 * 1024 * 1024;
+    static final int MAX_ERROR_BODY_BYTES = 1 * 1024 * 1024;
+    static final int MAX_SSE_EVENT_CHARS = 8 * 1024 * 1024;
+    private static final int SSE_BUFFER_SHRINK_THRESHOLD = 64 * 1024;
+    private static final int MAX_LOG_BODY_CHARS = 500;
+    private static final int MAX_LOG_TOOLS_CHARS = 2_000;
+    private static final int MAX_ERROR_MESSAGE_BODY_CHARS = 500;
+
+    private static final Pattern BEARER_TOKEN = Pattern.compile("(?i)(Bearer\\s+)[^\\s\"',;\\]}]+");
+    private static final Pattern SK_TOKEN = Pattern.compile("\\bsk-[A-Za-z0-9_-]{8,}");
+
     // Retry policy: the exact constants openai-python / openai-node / anthropic-sdk
     // ship (Stainless family): 2 retries, min(0.5s × 2ⁿ, 8s) backoff, ≤25% jitter.
     private static final int MAX_RETRIES = 2;
@@ -70,12 +92,18 @@ public final class HttpLlmTransport {
      *  emits deltas/keepalives every few seconds; 90s is an order of magnitude above
      *  any legitimate gap. */
     private static final long SSE_IDLE_TIMEOUT_MS = 90_000;
-    private static final java.util.concurrent.ScheduledExecutorService IDLE_WATCHDOG =
-            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "numen-sse-watchdog");
-                t.setDaemon(true);
-                return t;
-            });
+    private static final ScheduledExecutorService IDLE_WATCHDOG = newWatchdog();
+
+    private static ScheduledExecutorService newWatchdog() {
+        ScheduledThreadPoolExecutor exec = new ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, "numen-sse-watchdog");
+            t.setDaemon(true);
+            return t;
+        });
+        // Ensure cancelled retry-backoff tasks drop their captured request body immediately.
+        exec.setRemoveOnCancelPolicy(true);
+        return exec;
+    }
 
     private static final AtomicInteger REQUEST_ID_SOURCE = new AtomicInteger();
 
@@ -83,6 +111,9 @@ public final class HttpLlmTransport {
     private final java.util.Map<String, String> extraHeaders;
     /** 鉴权头方言(x-api-key / Bearer ...),null = 传统 Bearer(用 postSse 的 apiKey 参数)。 */
     private final java.util.Map<String, String> authHeaders;
+    private final int maxBufferedResponseBytes;
+    private final int maxErrorBodyBytes;
+    private final int maxSseEventChars;
 
     public HttpLlmTransport(String proxy, java.util.Map<String, String> extraHeaders) {
         this(proxy, extraHeaders, null);
@@ -95,8 +126,18 @@ public final class HttpLlmTransport {
      */
     public HttpLlmTransport(String proxy, java.util.Map<String, String> extraHeaders,
                             java.util.Map<String, String> authHeaders) {
+        this(proxy, extraHeaders, authHeaders,
+                MAX_BUFFERED_RESPONSE_BYTES, MAX_ERROR_BODY_BYTES, MAX_SSE_EVENT_CHARS);
+    }
+
+    HttpLlmTransport(String proxy, java.util.Map<String, String> extraHeaders,
+                     java.util.Map<String, String> authHeaders,
+                     int maxBufferedResponseBytes, int maxErrorBodyBytes, int maxSseEventChars) {
         this.extraHeaders = extraHeaders == null ? java.util.Map.of() : extraHeaders;
         this.authHeaders = authHeaders;
+        this.maxBufferedResponseBytes = maxBufferedResponseBytes;
+        this.maxErrorBodyBytes = maxErrorBodyBytes;
+        this.maxSseEventChars = maxSseEventChars;
         this.client = newClient(proxy);
     }
 
@@ -116,21 +157,32 @@ public final class HttpLlmTransport {
     }
 
     /** Parse a {@code host:port} (scheme optional) proxy into a selector, or null if blank/invalid. */
-    private static java.net.ProxySelector proxySelector(String proxy) {
+    static java.net.ProxySelector proxySelector(String proxy) {
         if (proxy == null || proxy.isBlank()) return null;
         try {
             String s = proxy.trim();
             int scheme = s.indexOf("://");
             if (scheme >= 0) s = s.substring(scheme + 3);
-            s = s.replaceAll("/.*$", "");
+            s = stripAfterAuthority(s);
+            if (s.indexOf('@') >= 0) {
+                AiLog.LOG.warn("[numen-http] proxy credentials in '{}' are not supported — going direct",
+                        redactProxy(proxy));
+                return null;
+            }
             int colon = s.lastIndexOf(':');
             if (colon < 0) return null;
             String host = s.substring(0, colon);
             int port = Integer.parseInt(s.substring(colon + 1));
+            if (host.isBlank() || port < 1 || port > 65535) {
+                AiLog.LOG.warn("[numen-http] invalid proxy '{}' (expected host:port) — going direct",
+                        redactProxy(proxy));
+                return null;
+            }
             AiLog.LOG.info("[numen-http] routing LLM calls through proxy {}:{}", host, port);
             return java.net.ProxySelector.of(new java.net.InetSocketAddress(host, port));
         } catch (Exception e) {
-            AiLog.LOG.warn("[numen-http] invalid proxy '{}' (expected host:port) — going direct", proxy);
+            AiLog.LOG.warn("[numen-http] invalid proxy '{}' (expected host:port) — going direct",
+                    redactProxy(proxy));
             return null;
         }
     }
@@ -142,13 +194,22 @@ public final class HttpLlmTransport {
     public CompletableFuture<JsonObject> post(String url, String apiKey, JsonObject body) {
         String requestId = nextRequestId();
         String bodyStr = body.toString();
+        int bodyBytes = bodyStr.getBytes(StandardCharsets.UTF_8).length;
         long t0 = System.nanoTime();
         AiLog.LOG.debug("[numen-http][{}] POST {} ({} bytes, buffered)",
-                requestId, url, bodyStr.length());
+                requestId, redactUrl(url), bodyBytes);
 
-        HttpRequest request = baseRequest(url, apiKey, "application/json", bodyStr);
-        return client.sendAsync(request, BodyHandlers.ofString(StandardCharsets.UTF_8))
-                .thenCompose(resp -> interpretBuffered(requestId, t0, resp));
+        HttpRequest request;
+        try {
+            request = baseRequest(url, apiKey, "application/json", bodyStr);
+        } catch (IllegalArgumentException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        BodyHandler<String> handler = ri -> ri.statusCode() / 100 == 2
+                ? boundedStringSubscriber(maxBufferedResponseBytes, true)
+                : boundedStringSubscriber(maxErrorBodyBytes, false);
+        return client.sendAsync(request, handler)
+                .thenCompose(resp -> interpretBuffered(requestId, t0, apiKey, resp));
     }
 
     /**
@@ -163,7 +224,12 @@ public final class HttpLlmTransport {
      */
     public CompletableFuture<Void> postSse(String url, String apiKey, JsonObject body,
                                             Consumer<JsonObject> chunkHandler, CancelToken cancel) {
-        return postSseAttempt(url, apiKey, body, chunkHandler, cancel, 0);
+        if (cancel.isCancelled()) {
+            return CompletableFuture.failedFuture(new CancellationException("request cancelled before sending"));
+        }
+        String bodyStr = body.toString();
+        int bodyBytes = bodyStr.getBytes(StandardCharsets.UTF_8).length;
+        return postSseAttempt(url, apiKey, body, bodyStr, bodyBytes, chunkHandler, cancel, 0);
     }
 
     /**
@@ -184,40 +250,57 @@ public final class HttpLlmTransport {
      * exchange settles a cancelled token wins over retrying (and over the watchdog's idle verdict).
      */
     private CompletableFuture<Void> postSseAttempt(String url, String apiKey, JsonObject body,
+                                                   String bodyStr, int bodyBytes,
                                                    Consumer<JsonObject> chunkHandler, CancelToken cancel,
                                                    int attempt) {
         if (cancel.isCancelled()) {
             return CompletableFuture.failedFuture(new CancellationException("request cancelled before sending"));
         }
         String requestId = nextRequestId() + (attempt > 0 ? "r" + attempt : "");
-        String bodyStr = body.toString();
         long t0 = System.nanoTime();
         AtomicLong chunkCount = new AtomicLong();
         AtomicLong lastActivityNanos = new AtomicLong(System.nanoTime());
         java.util.concurrent.atomic.AtomicBoolean idleKilled = new java.util.concurrent.atomic.AtomicBoolean();
+        AtomicReference<Throwable> fatalStreamError = new AtomicReference<>();
+        AtomicReference<CompletableFuture<HttpResponse<String>>> sendFutureRef = new AtomicReference<>();
         AiLog.LOG.debug("[numen-http][{}] POST {} ({} bytes, streaming)",
-                requestId, url, bodyStr.length());
+                requestId, redactUrl(url), bodyBytes);
 
-        HttpRequest request = baseRequest(url, apiKey, "text/event-stream", bodyStr);
+        HttpRequest request;
+        try {
+            request = baseRequest(url, apiKey, "text/event-stream", bodyStr);
+        } catch (IllegalArgumentException e) {
+            return CompletableFuture.failedFuture(e);
+        }
 
-        // Branch on status: 2xx → SSE subscriber; non-2xx → buffer to string so
+        // Branch on status: 2xx → SSE subscriber; non-2xx → bounded buffer so
         // we can surface the (typically JSON) error body in LlmHttpException.
         BodyHandler<String> handler = ri -> {
             if (ri.statusCode() / 100 == 2) {
-                SseSubscriber sub = new SseSubscriber(requestId, chunkHandler, chunkCount, lastActivityNanos, cancel);
-                return BodySubscribers.fromLineSubscriber(sub, s -> "", StandardCharsets.UTF_8, "\n");
+                return new SseSubscriber(requestId, chunkHandler, chunkCount, lastActivityNanos,
+                        cancel, maxSseEventChars, err -> {
+                            fatalStreamError.compareAndSet(null, err);
+                            CompletableFuture<HttpResponse<String>> pending = sendFutureRef.get();
+                            if (pending != null) {
+                                pending.cancel(true);
+                            }
+                        });
             }
-            return BodySubscribers.ofString(StandardCharsets.UTF_8);
+            return boundedStringSubscriber(maxErrorBodyBytes, false);
         };
 
         CompletableFuture<HttpResponse<String>> sendFuture = client.sendAsync(request, handler);
+        sendFutureRef.set(sendFuture);
+        if (fatalStreamError.get() != null) {
+            sendFuture.cancel(true);
+        }
         // Cancelling the future returned by sendAsync aborts the exchange and closes the connection;
         // the handle below then sees the token and gives up instead of retrying.
         Runnable forgetCancel = cancel.onCancel(() -> sendFuture.cancel(true));
         // Idle watchdog: ANY received line (data, keepalive comment, blank) counts as
         // activity. A stream silent past the threshold is a half-dead connection —
         // cancel the exchange; the failure surfaces below tagged as idle.
-        java.util.concurrent.ScheduledFuture<?> watchdog = IDLE_WATCHDOG.scheduleWithFixedDelay(() -> {
+        ScheduledFuture<?> watchdog = IDLE_WATCHDOG.scheduleWithFixedDelay(() -> {
             if ((System.nanoTime() - lastActivityNanos.get()) / 1_000_000 > SSE_IDLE_TIMEOUT_MS) {
                 idleKilled.set(true);
                 sendFuture.cancel(true);
@@ -233,19 +316,25 @@ public final class HttpLlmTransport {
                         requestId, elapsedMs, chunkCount.get());
                 return CompletableFuture.<Void>failedFuture(new CancellationException("request cancelled"));
             }
+            Throwable fatal = fatalStreamError.get();
+            if (fatal != null) {
+                AiLog.LOG.warn("[numen-http][{}] ✗ {} in {}ms ({} chunks)",
+                        requestId, fatal, elapsedMs, chunkCount.get());
+                return CompletableFuture.<Void>failedFuture(fatal);
+            }
             if (ex != null) {
-                Throwable cause = ex instanceof java.util.concurrent.CompletionException && ex.getCause() != null
+                Throwable cause = ex instanceof CompletionException && ex.getCause() != null
                         ? ex.getCause() : ex;
                 if (idleKilled.get()) {
                     AiLog.LOG.warn("[numen-http][{}] ✗ SSE idle >{}ms after {} chunks — killed",
                             requestId, SSE_IDLE_TIMEOUT_MS, chunkCount.get());
-                    cause = new java.io.IOException("SSE stream went silent for over "
+                    cause = new IOException("SSE stream went silent for over "
                             + (SSE_IDLE_TIMEOUT_MS / 1000) + "s (half-dead connection)");
                 }
                 // Pre-stream connection failures retry; anything after the first
                 // delivered chunk is the turn layer's decision.
                 if (attempt < MAX_RETRIES && chunkCount.get() == 0) {
-                    return retryAfterDelay(url, apiKey, body, chunkHandler, cancel, attempt,
+                    return retryAfterDelay(url, apiKey, body, bodyStr, bodyBytes, chunkHandler, cancel, attempt,
                             computeBackoffMs(attempt), requestId, String.valueOf(cause));
                 }
                 AiLog.LOG.warn("[numen-http][{}] ✗ {} in {}ms ({} chunks)",
@@ -260,17 +349,17 @@ public final class HttpLlmTransport {
             }
             String body2 = resp.body() == null ? "" : resp.body();
             AiLog.LOG.warn("[numen-http][{}] ✗ {} in {}ms — body: {}",
-                    requestId, status, elapsedMs, truncate(body2, 500));
+                    requestId, status, elapsedMs, redactLogBody(body2, apiKey));
             LlmHttpException refused = new LlmHttpException(status, body2, resp.uri().getHost());
             if (!shouldRetryStatus(status, resp.headers())) {
-                logRejectedRequest(requestId, status, body);
+                logRejectedRequest(requestId, status, body, bodyBytes);
             }
             // 余额或额度用完是账户的状态,借着 429 回来也不是一时的拥堵:再发一次只会原样被拒
             if (attempt < MAX_RETRIES && shouldRetryStatus(status, resp.headers()) && !QuotaExhausted.is(refused)) {
                 long delay = retryAfterMs(resp.headers())
                         .filter(v -> v > 0 && v <= 60_000)
                         .orElse(computeBackoffMs(attempt));
-                return retryAfterDelay(url, apiKey, body, chunkHandler, cancel, attempt,
+                return retryAfterDelay(url, apiKey, body, bodyStr, bodyBytes, chunkHandler, cancel, attempt,
                         delay, requestId, "HTTP " + status);
             }
             return CompletableFuture.<Void>failedFuture(refused);
@@ -278,31 +367,52 @@ public final class HttpLlmTransport {
     }
 
     /**
-     * Wait out the backoff, then run the next attempt. A cancel during the wait fails the returned
-     * future at once; the delayed task still fires later but finds the future settled and sends nothing.
+     * Wait out the backoff, then run the next attempt. A cancel during the wait cancels the
+     * scheduled task immediately (releasing the captured request body) and fails the returned
+     * future at once.
      */
     private CompletableFuture<Void> retryAfterDelay(String url, String apiKey, JsonObject body,
+                                                    String bodyStr, int bodyBytes,
                                                     Consumer<JsonObject> chunkHandler, CancelToken cancel,
                                                     int attempt, long delayMs, String requestId, String reason) {
         AiLog.LOG.warn("[numen-http][{}] retrying in {}ms (attempt {}/{}) — {}",
                 requestId, delayMs, attempt + 1, MAX_RETRIES, reason);
         CompletableFuture<Void> next = new CompletableFuture<>();
-        Runnable forgetCancel = cancel.onCancel(() ->
-                next.completeExceptionally(new CancellationException("request cancelled during retry backoff")));
-        CompletableFuture.delayedExecutor(delayMs, java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> {
+        AtomicReference<ScheduledFuture<?>> scheduled = new AtomicReference<>();
+        AtomicReference<Runnable> forgetRef = new AtomicReference<>(() -> { });
+        Runnable forgetCancel = cancel.onCancel(() -> {
+            ScheduledFuture<?> task = scheduled.getAndSet(null);
+            if (task != null) {
+                task.cancel(false);
+            }
+            next.completeExceptionally(new CancellationException("request cancelled during retry backoff"));
+        });
+        forgetRef.set(forgetCancel);
+        if (next.isDone()) {
             forgetCancel.run();
-            if (next.isDone()) {
+            return next;
+        }
+        ScheduledFuture<?> task = IDLE_WATCHDOG.schedule(() -> {
+            forgetRef.get().run();
+            scheduled.set(null);
+            if (next.isDone() || cancel.isCancelled()) {
+                next.completeExceptionally(new CancellationException("request cancelled during retry backoff"));
                 return;
             }
-            postSseAttempt(url, apiKey, body, chunkHandler, cancel, attempt + 1).whenComplete((v, err) -> {
-                if (err == null) {
-                    next.complete(v);
-                } else {
-                    next.completeExceptionally(err instanceof CompletionException && err.getCause() != null
-                            ? err.getCause() : err);
-                }
-            });
-        });
+            postSseAttempt(url, apiKey, body, bodyStr, bodyBytes, chunkHandler, cancel, attempt + 1)
+                    .whenComplete((v, err) -> {
+                        if (err == null) {
+                            next.complete(v);
+                        } else {
+                            next.completeExceptionally(err instanceof CompletionException && err.getCause() != null
+                                    ? err.getCause() : err);
+                        }
+                    });
+        }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        if (!scheduled.compareAndSet(null, task) || next.isDone()) {
+            task.cancel(false);
+            scheduled.set(null);
+        }
         return next;
     }
 
@@ -318,17 +428,20 @@ public final class HttpLlmTransport {
      * 口味"最常见的出处;对话正文是主人的内容,不往日志里搬。少了这一行,上游说"第 21630 个
      * 字符处不对"的时候,我们连自己发了什么都不知道。
      */
-    private static void logRejectedRequest(String requestId, int status, JsonObject body) {
+    private static void logRejectedRequest(String requestId, int status, JsonObject body, int bodyBytes) {
         JsonElement tools = body.get("tools");
+        JsonElement modelEl = body.get("model");
+        String model = modelEl != null && modelEl.isJsonPrimitive() ? modelEl.getAsString() : "?";
         int messages = body.has("messages") && body.get("messages").isJsonArray()
                 ? body.getAsJsonArray("messages").size() : -1;
         AiLog.LOG.warn("[numen-http][{}] the request we sent was rejected — status={} model={} {} message(s),"
                         + " {} tool(s), body {} bytes",
-                requestId, status, body.has("model") ? body.get("model").getAsString() : "?",
+                requestId, status, model,
                 messages, tools != null && tools.isJsonArray() ? tools.getAsJsonArray().size() : 0,
-                body.toString().length());
+                bodyBytes);
         if (tools != null && tools.isJsonArray() && !tools.getAsJsonArray().isEmpty()) {
-            AiLog.LOG.warn("[numen-http][{}] the tool definitions sent with it: {}", requestId, tools);
+            AiLog.LOG.warn("[numen-http][{}] the tool definitions sent with it: {}",
+                    requestId, truncate(tools.toString(), MAX_LOG_TOOLS_CHARS));
         }
     }
 
@@ -380,25 +493,28 @@ public final class HttpLlmTransport {
                 .build();
     }
 
-    private static CompletableFuture<JsonObject> interpretBuffered(String requestId, long t0,
+    private static CompletableFuture<JsonObject> interpretBuffered(String requestId, long t0, String apiKey,
                                                                     HttpResponse<String> resp) {
         long elapsedMs = (System.nanoTime() - t0) / 1_000_000;
         int status = resp.statusCode();
         String body = resp.body() == null ? "" : resp.body();
         if (status / 100 != 2) {
             AiLog.LOG.warn("[numen-http][{}] ✗ {} in {}ms — body: {}",
-                    requestId, status, elapsedMs, truncate(body, 500));
+                    requestId, status, elapsedMs, redactLogBody(body, apiKey));
             return CompletableFuture.failedFuture(new LlmHttpException(status, body, resp.uri().getHost()));
         }
-        AiLog.LOG.debug("[numen-http][{}] ✓ {} in {}ms ({} bytes)",
+        AiLog.LOG.debug("[numen-http][{}] ✓ {} in {}ms ({} chars)",
                 requestId, status, elapsedMs, body.length());
         try {
             JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
             return CompletableFuture.completedFuture(obj);
         } catch (RuntimeException ex) {
+            String redactedMessage = redactSecrets(ex.getMessage(), apiKey);
+            String redactedBody = redactSecrets(body, apiKey);
             return CompletableFuture.failedFuture(
-                    new LlmHttpException(status, "response is not a JSON object: " + ex.getMessage()
-                            + "; body: " + body, resp.uri().getHost()));
+                    new LlmHttpException(status, "response is not a JSON object: "
+                            + truncate(redactedMessage, 200)
+                            + "; body: " + truncate(redactedBody, MAX_ERROR_MESSAGE_BODY_CHARS), resp.uri().getHost()));
         }
     }
 
@@ -409,6 +525,151 @@ public final class HttpLlmTransport {
     private static String truncate(String s, int max) {
         if (s == null) return "";
         return s.length() <= max ? s : s.substring(0, max) + "...";
+    }
+
+    private static String redactLogBody(String body, String apiKey) {
+        return truncate(redactSecrets(truncate(body, MAX_LOG_BODY_CHARS + 256), apiKey), MAX_LOG_BODY_CHARS);
+    }
+
+    static String redactSecrets(String text, String apiKey) {
+        if (text == null || text.isEmpty()) return "";
+        String out = text;
+        if (apiKey != null) {
+            String key = apiKey.strip();
+            if (key.length() >= 4) {
+                out = out.replace(key, "***");
+            }
+        }
+        out = BEARER_TOKEN.matcher(out).replaceAll("$1***");
+        out = SK_TOKEN.matcher(out).replaceAll("sk-***");
+        return out;
+    }
+
+    public static String redactUrl(String url) {
+        if (url == null) return "";
+        String s = url.trim();
+        int q = s.indexOf('?');
+        int f = s.indexOf('#');
+        int cut = q < 0 ? f : (f < 0 ? q : Math.min(q, f));
+        if (cut >= 0) {
+            s = s.substring(0, cut);
+        }
+        return maskAuthorityUserInfo(s);
+    }
+
+    public static String redactProxy(String proxy) {
+        return redactUrl(proxy);
+    }
+
+    private static String stripAfterAuthority(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                return s.substring(0, i);
+            }
+        }
+        return s;
+    }
+
+    private static String maskAuthorityUserInfo(String s) {
+        int scheme = s.indexOf("://");
+        int authStart = scheme >= 0 ? scheme + 3 : 0;
+        int authEnd = s.length();
+        for (int i = authStart; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                authEnd = i;
+                break;
+            }
+        }
+        int at = s.lastIndexOf('@', authEnd - 1);
+        if (at >= authStart) {
+            return s.substring(0, authStart) + "***@" + s.substring(at + 1);
+        }
+        return s;
+    }
+
+    static BodySubscriber<String> boundedStringSubscriber(int maxBytes, boolean failOnOverflow) {
+        return new BoundedBodySubscriber(maxBytes, failOnOverflow);
+    }
+
+    /**
+     * Bounded UTF-8 response subscriber. Reads one batch at a time and either fails with
+     * {@link IOException} (used for 2xx buffered JSON) or truncates and cancels the subscription
+     * (used for non-2xx error bodies) once {@code maxBytes} is exceeded.
+     */
+    private static final class BoundedBodySubscriber implements BodySubscriber<String> {
+
+        private final int maxBytes;
+        private final boolean failOnOverflow;
+        private final CompletableFuture<String> body = new CompletableFuture<>();
+        private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        private Flow.Subscription subscription;
+        private boolean done;
+
+        BoundedBodySubscriber(int maxBytes, boolean failOnOverflow) {
+            this.maxBytes = maxBytes;
+            this.failOnOverflow = failOnOverflow;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription s) {
+            this.subscription = s;
+            s.request(1);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> items) {
+            if (done) return;
+            for (ByteBuffer buf : items) {
+                int remaining = buf.remaining();
+                if (remaining == 0) continue;
+                int space = maxBytes - out.size();
+                if (remaining > space) {
+                    if (failOnOverflow) {
+                        done = true;
+                        subscription.cancel();
+                        body.completeExceptionally(
+                                new IOException("response body exceeded " + maxBytes + " bytes"));
+                        return;
+                    }
+                    if (space > 0) {
+                        byte[] chunk = new byte[space];
+                        buf.get(chunk);
+                        out.write(chunk, 0, space);
+                    }
+                    done = true;
+                    subscription.cancel();
+                    body.complete(out.toString(StandardCharsets.UTF_8) + "...[truncated]");
+                    return;
+                }
+                byte[] chunk = new byte[remaining];
+                buf.get(chunk);
+                out.write(chunk, 0, remaining);
+            }
+            if (!done) {
+                subscription.request(1);
+            }
+        }
+
+        @Override
+        public void onError(Throwable t) {
+            if (done) return;
+            done = true;
+            body.completeExceptionally(t);
+        }
+
+        @Override
+        public void onComplete() {
+            if (done) return;
+            done = true;
+            body.complete(out.toString(StandardCharsets.UTF_8));
+        }
+
+        @Override
+        public java.util.concurrent.CompletionStage<String> getBody() {
+            return body;
+        }
     }
 
     /**
@@ -431,8 +692,20 @@ public final class HttpLlmTransport {
      * connection is closed), and every line or event that still arrives after the cancel is dropped
      * — the handler never sees a chunk once the caller gave the request up.
      */
-    private static final class SseSubscriber implements Flow.Subscriber<String> {
+    static final class SseSubscriber implements BodySubscriber<String> {
 
+        private static final String DATA = "data:";
+        // Decode into fixed-size windows. A line subscriber buffers an entire unterminated
+        // line before invoking us, too late to enforce the event limit.
+        private final CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPLACE);
+        private final ByteBuffer bytes = ByteBuffer.allocate(4096);
+        private final CharBuffer chars = CharBuffer.allocate(4096);
+        private final CompletableFuture<String> body = new CompletableFuture<>();
+        private int lineChars;
+        private boolean dataLine = true;
+        private boolean afterCr;
+        private boolean firstChar = true;
         private final String requestId;
         private final Consumer<JsonObject> handler;
         private final AtomicLong chunkCount;
@@ -440,76 +713,153 @@ public final class HttpLlmTransport {
          *  watchdog's liveness signal. */
         private final AtomicLong lastActivityNanos;
         private final CancelToken cancel;
-        private final StringBuilder buffer = new StringBuilder();
+        private final int maxEventChars;
+        private final Consumer<Throwable> onFatal;
+        private StringBuilder buffer = new StringBuilder();
         private Flow.Subscription subscription;
         private Runnable forgetCancel = () -> { };
 
         SseSubscriber(String requestId, Consumer<JsonObject> handler, AtomicLong chunkCount,
-                      AtomicLong lastActivityNanos, CancelToken cancel) {
+                      AtomicLong lastActivityNanos, CancelToken cancel,
+                      int maxEventChars, Consumer<Throwable> onFatal) {
             this.requestId = requestId;
             this.handler = handler;
             this.chunkCount = chunkCount;
             this.lastActivityNanos = lastActivityNanos;
             this.cancel = cancel;
+            this.maxEventChars = maxEventChars;
+            this.onFatal = onFatal;
+        }
+
+        @Override
+        public CompletableFuture<String> getBody() {
+            return body;
         }
 
         @Override
         public void onSubscribe(Flow.Subscription s) {
             this.subscription = s;
-            forgetCancel = cancel.onCancel(s::cancel);
-            s.request(Long.MAX_VALUE);
+            forgetCancel = cancel.onCancel(() -> {
+                body.cancel(false);
+                s.cancel();
+            });
+            if (!body.isDone()) {
+                s.request(1);
+            }
         }
 
         @Override
-        public void onNext(String rawLine) {
-            if (cancel.isCancelled()) {
-                subscription.cancel();
+        public void onNext(List<ByteBuffer> items) {
+            for (ByteBuffer item : items) {
+                while (item.hasRemaining()) {
+                    if (body.isDone() || cancel.isCancelled()) return;
+                    int n = Math.min(item.remaining(), bytes.remaining());
+                    bytes.put(item.slice(item.position(), n));
+                    item.position(item.position() + n);
+                    decode(false);
+                }
+            }
+            if (!body.isDone() && !cancel.isCancelled()) subscription.request(1);
+        }
+
+        private void decode(boolean end) {
+            bytes.flip();
+            // UTF-8 never produces more UTF-16 code units than input bytes, and has no
+            // final shift sequence. compact() carries an incomplete code point across reads.
+            decoder.decode(bytes, chars.clear(), end);
+            bytes.compact();
+            chars.flip();
+            while (chars.hasRemaining() && !body.isDone()) {
+                acceptChar(chars.get());
+            }
+        }
+
+        private void acceptChar(char ch) {
+            if (firstChar) {
+                firstChar = false;
+                if (ch == '\uFEFF') return;
+            }
+            boolean skipLf = afterCr && ch == '\n';
+            afterCr = ch == '\r';
+            if (skipLf) return;
+            if (ch == '\r' || ch == '\n') {
+                lastActivityNanos.set(System.nanoTime());
+                if (lineChars == 0) flushEvent();
+                lineChars = 0;
+                dataLine = true;
                 return;
             }
-            lastActivityNanos.set(System.nanoTime());
-            String line = rawLine.replace("\r", "");
-            if (line.isEmpty()) {
-                flushEvent();
-            } else if (line.startsWith("data: ")) {
-                if (buffer.length() > 0) buffer.append('\n');
-                buffer.append(line, 6, line.length());
-            } else if (line.startsWith("data:")) {
-                // Spec-permissive: "data:" without trailing space is valid too.
-                if (buffer.length() > 0) buffer.append('\n');
-                buffer.append(line, 5, line.length());
+            int index = lineChars++;
+            if (index < DATA.length()) {
+                dataLine &= ch == DATA.charAt(index);
+                if (dataLine && lineChars == DATA.length() && !buffer.isEmpty()) appendData('\n');
+            } else if (dataLine) {
+                // Only the first optional space is part of the SSE framing.
+                if (index != DATA.length() || ch != ' ') appendData(ch);
+            } else if ((long) lineChars > (long) maxEventChars + DATA.length() + 1) {
+                // Comments and ignored fields have no payload buffer, but still need a line limit.
+                overflow();
             }
-            // Other SSE fields (event:, id:, retry:) ignored — we don't need them.
+        }
+
+        private void appendData(char ch) {
+            if (buffer.length() >= maxEventChars) overflow();
+            else buffer.append(ch);
+        }
+
+        private void overflow() {
+            forgetCancel.run();
+            buffer = new StringBuilder();
+            IOException overflow = new IOException("SSE event exceeded " + maxEventChars + " chars");
+            onFatal.accept(overflow);
+            body.completeExceptionally(overflow);
+            subscription.cancel();
         }
 
         @Override
         public void onError(Throwable t) {
             forgetCancel.run();
-            if (cancel.isCancelled()) {
-                return;   // the caller closed it; the transport logs the cancel once
+            if (!body.completeExceptionally(t) || cancel.isCancelled()) {
+                return;   // the caller or overflow guard closed it; the transport logs once
             }
             AiLog.LOG.warn("[numen-http][{}] SSE stream error: {}",
                     requestId, t.getClass().getSimpleName() + ": " + t.getMessage());
-            // Future will fail via the wrapping CompletableFuture.
         }
 
         @Override
         public void onComplete() {
             forgetCancel.run();
-            flushEvent();
+            if (!body.isDone() && !cancel.isCancelled()) {
+                decode(true);
+                flushEvent();
+            }
+            body.complete("");
         }
 
         private void flushEvent() {
             if (buffer.length() == 0) return;
             String data = buffer.toString();
-            buffer.setLength(0);
+            if (buffer.capacity() > SSE_BUFFER_SHRINK_THRESHOLD) {
+                buffer = new StringBuilder();
+            } else {
+                buffer.setLength(0);
+            }
             if ("[DONE]".equals(data) || cancel.isCancelled()) return;
+            JsonObject obj;
             try {
-                JsonObject obj = JsonParser.parseString(data).getAsJsonObject();
-                chunkCount.incrementAndGet();
-                handler.accept(obj);
+                obj = JsonParser.parseString(data).getAsJsonObject();
             } catch (RuntimeException ex) {
                 AiLog.LOG.warn("[numen-http][{}] ignoring malformed SSE chunk ({} chars): {}",
                         requestId, data.length(), ex.getMessage());
+                return;
+            }
+            if (cancel.isCancelled()) return;
+            chunkCount.incrementAndGet();
+            try {
+                handler.accept(obj);
+            } catch (RuntimeException ex) {
+                AiLog.LOG.warn("[numen-http][{}] SSE chunk handler failed ({} chars): {}",
+                        requestId, data.length(), ex.getClass().getSimpleName() + ": " + ex.getMessage());
             }
         }
     }

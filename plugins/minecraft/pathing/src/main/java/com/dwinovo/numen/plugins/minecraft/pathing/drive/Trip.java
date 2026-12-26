@@ -96,6 +96,8 @@ public final class Trip {
 
     private final Course course = new Course();
     private final Continuation continuation = new Continuation();
+    private final boolean adaptToLoad;
+    private int prefetchDelays;
     /** 这一趟的记忆:搜索与执行共用。 */
     private final TripMemory memory = new TripMemory();
 
@@ -126,6 +128,7 @@ public final class Trip {
         this.goal = goal;
         this.spec = spec;
         this.allowance = new Allowance(budget, clock);
+        this.adaptToLoad = clock == SearchClock.WALL;
     }
 
     // ==================== 查 ====================
@@ -220,6 +223,12 @@ public final class Trip {
     /** 手上的路线没到目标,又没有搜过接续:从它的终点接着搜(边走边搜)。 */
     public void continueAhead() {
         if (pending == null && continuation.due(course)) {
+            // 仅推迟富余的预搜索，最多三次。首段和脚下重搜永远立即派发。
+            if (adaptToLoad && prefetchDelays < 3 && !Searches.prefetch(Continuation.aheadTicks(course))) {
+                prefetchDelays++;
+                return;
+            }
+            prefetchDelays = 0;
             next();
         }
     }
@@ -405,6 +414,7 @@ public final class Trip {
     void install(Route route, boolean arrived) {
         course.install(route, arrived);
         continuation.reset();
+        prefetchDelays = 0;
     }
 
     /** 身体走完了第 {@code to} 步之前的步子:进度前进,上一步没走成的原因清掉。 */
@@ -438,6 +448,7 @@ public final class Trip {
         abandon();
         course.clear();
         continuation.reset();
+        prefetchDelays = 0;
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.dwinovo.numen.api.permission;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.BlockGetter;
 
@@ -16,5 +17,10 @@ public record Facts(BlockGetter view, ServerLevel live, Actor actor, Owners.Bloc
     /** 同一份事实,但读不到活世界:搜索线程按保守值回答的那一份。 */
     public Facts withoutLive() {
         return new Facts(view, null, actor, owners);
+    }
+
+    /** A confirmed owner claim takes precedence over guessing ownership from a building material. */
+    public boolean belongsToOwner(BlockPos position) {
+        return Whose.ofBlock(position, this) == Whose.OWNER;
     }
 }

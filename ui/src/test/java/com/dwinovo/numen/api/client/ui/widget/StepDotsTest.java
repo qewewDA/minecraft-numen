@@ -65,4 +65,13 @@ class StepDotsTest {
         int[] knob = s.rounds.stream().filter(r -> r[2] == 7 && r[3] == 7).findFirst().orElseThrow();
         assertEquals(Math.round(153.5f + 27 - 3.5f), knob[0]);
     }
+
+    @Test
+    void disabledStepDotsRejectsDragAfterDisable() {
+        StepDots d = dots(0);
+        assertTrue(d.mouseClicked(163, 9, 0));
+        d.setEnabled(false);
+        assertFalse(d.mouseDragged(190, 9, 0, 0));
+        assertEquals(1, d.selected());
+    }
 }

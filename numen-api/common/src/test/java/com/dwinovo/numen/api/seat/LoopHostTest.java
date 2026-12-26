@@ -44,6 +44,8 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -59,6 +61,7 @@ class LoopHostTest {
     private static final class Scripted implements Mind {
         final Deque<ModelOutcome> replies = new ArrayDeque<>();
         final List<ModelRequest> asked = new ArrayList<>();
+        final List<EntryId> profiles = new ArrayList<>();
         /** 下一次被问到时先流出来的一段思考;没有是 null。 */
         private String thought;
 
@@ -103,6 +106,13 @@ class LoopHostTest {
 
         /** 这个"模型"绑的端点:缺省不收图。 */
         LlmEndpoint endpoint = LlmEndpoint.unresolved("");
+        /** 设为 true 时,模型收到请求后先挂着不答,等用例调用 {@link #finish(int)}。 */
+        volatile boolean hold;
+        final List<Consumer<ModelOutcome>> pendingDone = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        void finish(int index) {
+            pendingDone.get(index).accept(replies.poll());
+        }
 
         @Override
         public LlmEndpoint endpoint(com.dwinovo.numen.api.library.EntryId provider) {
@@ -112,10 +122,15 @@ class LoopHostTest {
         @Override
         public void ask(com.dwinovo.numen.api.library.EntryId provider, UUID companion, ModelRequest request, CancelToken cancel,
                         Consumer<ModelPort.Delta> onDelta, Consumer<ModelOutcome> onDone) {
+            profiles.add(provider);
             asked.add(request);
             if (thought != null) {
                 onDelta.accept(new ModelPort.Delta("", thought));
                 thought = null;
+            }
+            if (hold) {
+                pendingDone.add(onDone);
+                return;
             }
             onDone.accept(replies.poll());
         }
@@ -203,6 +218,15 @@ class LoopHostTest {
 
     @BeforeEach
     void seat() throws Exception {
+        resetWithPolicy(null);
+    }
+
+    private void resetWithPolicy(String policy) throws Exception {
+        if (host != null) host.dispose();
+        if (policy != null) {
+            java.nio.file.Files.createDirectories(dir.resolve("her"));
+            java.nio.file.Files.writeString(dir.resolve("her/model-policy.json"), policy);
+        }
         FILM.set(SHOT);
         world = new StubSeatWorld().createdBy(HER, OWNER);
         seats = new Seats(world, THREADS);
@@ -673,4 +697,518 @@ class LoopHostTest {
         assertTrue(told.contains("You no longer have: masonry.") && !told.contains("You now also have"), told);
         assertEquals(List.of(gone), host.mounted(Mount.SKILLS), "the missing one stays on her list");
     }
+
+    private void enableImages() {
+        model.endpoint = new LlmEndpoint("p", "https://example.test", java.util.Map.of(), "k", "",
+                new com.dwinovo.numen.api.agent.provider.ModelSpec("m",
+                        com.dwinovo.numen.api.agent.catalog.ThinkingTable.AUTO_ONLY, true, true), 64_000,
+                LlmEndpoint.unresolved("").compat(), com.dwinovo.numen.api.agent.provider.RequestOptions.NONE, 16_384,
+                20_000);
+    }
+
+    @Test
+    void clearingContextPrunesOldPicturesWhileKeepingQueuedPictures() throws Exception {
+        enableImages();
+        var pic1 = jpeg(4, 4);
+        var pic2 = jpeg(5, 5);
+        var pic3 = jpeg(6, 6);
+
+        model.say("第一张看到了");
+        var s1 = host.submitPrompt("第一张", List.of(pic1));
+        until("first prompt queued", s1::isDone);
+        String id1 = s1.get(1, TimeUnit.SECONDS).get(0);
+        until("first turn finished", () -> model.asked.size() == 1 && host.status().phase() == null);
+
+        model.hold = true;
+        model.say("第二张看到了");
+        var s2 = host.submitPrompt("第二张", List.of(pic2));
+        until("second prompt queued", s2::isDone);
+        String id2 = s2.get(1, TimeUnit.SECONDS).get(0);
+        until("second turn in flight", () -> model.asked.size() == 2);
+        assertArrayEquals(pic1.data(), host.pictures().get(id1).data());
+        assertArrayEquals(pic2.data(), host.pictures().get(id2).data());
+
+        assertNull(host.requestClearContext());
+        var s3 = host.submitPrompt("清空后第三张", List.of(pic3));
+        until("third prompt queued", s3::isDone);
+        String id3 = s3.get(1, TimeUnit.SECONDS).get(0);
+        until("third picture is in inbox", () -> host.inbox().entries().stream()
+                .anyMatch(e -> e.pictures().stream().anyMatch(r -> r.id().equals(id3))));
+
+        model.hold = false;
+        model.say("第三张看到了");
+        model.finish(0);
+        until("third turn started after clear", () -> model.asked.size() == 3);
+
+        assertNull(host.pictures().get(id1), "picture from cleared history should be pruned");
+        assertNull(host.pictures().get(id2), "picture from cleared turn should be pruned");
+        assertArrayEquals(pic3.data(), host.pictures().get(id3).data(), "picture queued across clear must be kept");
+    }
+
+    @Test
+    void inFlightRequestSnapshotKeepsPictureBytesAfterClearAndDispose() throws Exception {
+        enableImages();
+        var pic1 = jpeg(4, 4);
+        var pic2 = jpeg(5, 5);
+
+        model.say("看到了");
+        var s1 = host.submitPrompt("第一张", List.of(pic1));
+        until("first prompt queued", s1::isDone);
+        String id1 = s1.get(1, TimeUnit.SECONDS).get(0);
+        until("first turn idle", () -> model.asked.size() == 1 && host.status().phase() == null);
+        var snapBeforeClear = model.asked.get(0).pictures();
+
+        assertNull(host.wipeMemory());
+        until("old picture pruned by wipeMemory", () -> host.pictures().get(id1) == null);
+        assertArrayEquals(pic1.data(), snapBeforeClear.get(id1).data(), "snapshot stays intact after CLEAR");
+
+        model.hold = true;
+        model.say("第二张");
+        var s2 = host.submitPrompt("第二张", List.of(pic2));
+        until("second prompt queued", s2::isDone);
+        String id2 = s2.get(1, TimeUnit.SECONDS).get(0);
+        until("second request in flight", () -> model.asked.size() == 2);
+        var snapInFlight = model.asked.get(1).pictures();
+
+        host.dispose();
+        assertNull(host.pictures().get(id2), "dispose clears cache");
+        assertEquals(0, host.pictures().size());
+        assertArrayEquals(pic2.data(), snapInFlight.get(id2).data(), "in-flight snapshot stays intact after dispose");
+    }
+
+    @Test
+    void abortClearsQueuedPictures() throws Exception {
+        enableImages();
+        var pic = jpeg(4, 4);
+
+        model.hold = true;
+        model.say("busy");
+        host.submitPrompt("先忙着");
+        until("first request in flight", () -> model.asked.size() == 1);
+
+        var sent = host.submitPrompt("排队的图", List.of(pic));
+        until("queued prompt sent", sent::isDone);
+        String id = sent.get(1, TimeUnit.SECONDS).get(0);
+        until("queued picture is in inbox", () -> host.inbox().entries().stream()
+                .anyMatch(e -> e.pictures().stream().anyMatch(r -> r.id().equals(id))));
+        assertArrayEquals(pic.data(), host.pictures().get(id).data());
+
+        host.abort();
+        until("abort clears queued picture from cache", () -> host.pictures().get(id) == null);
+        assertEquals(0, host.pictures().size());
+    }
+
+    @Test
+    void failedMultiPicturePromptReleasesOrphanFromEarlierPicture() throws Exception {
+        enableImages();
+        var good = jpeg(4, 4);
+        var bad = new com.dwinovo.numen.api.agent.provider.Picture("image/png", new byte[0]);
+
+        var sent = host.submitPrompt("两张图", List.of(good, bad));
+        until("prompt completed", sent::isDone);
+
+        assertTrue(sent.isCompletedExceptionally(), "invalid second picture must fail the prompt");
+        assertEquals(0, host.pictures().size(), "orphan from first picture must be released");
+        assertEquals(0L, host.pictures().totalBytes());
+        assertTrue(host.inbox().entries().isEmpty(), "failed prompt must not be queued");
+    }
+
+    private static final class InterceptedSeat {
+        final SeatClient client;
+        final SeatConnection server;
+        final java.util.concurrent.atomic.AtomicBoolean holdEvents = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.Queue<com.dwinovo.numen.mcp.rpc.RpcMessage> heldEvents =
+                new java.util.concurrent.ConcurrentLinkedQueue<>();
+        volatile com.google.gson.JsonPrimitive holdReplyTo;
+        final java.util.concurrent.CompletableFuture<com.dwinovo.numen.mcp.rpc.RpcMessage.Response> heldReply =
+                new java.util.concurrent.CompletableFuture<>();
+        volatile java.util.function.BiConsumer<com.dwinovo.numen.mcp.rpc.RpcMessage.Request, InterceptedSeat> onRequest;
+        volatile java.util.function.BiConsumer<com.dwinovo.numen.mcp.rpc.RpcMessage, InterceptedSeat> onFromServer;
+
+        InterceptedSeat(Seats seats, UUID owner, java.util.Queue<Runnable> main) {
+            SeatClient[] holder = new SeatClient[1];
+            this.server = seats.connectionOf(owner, message -> {
+                var hook = onFromServer;
+                if (hook != null) {
+                    hook.accept(message, this);
+                }
+                if (holdReplyTo != null && message instanceof com.dwinovo.numen.mcp.rpc.RpcMessage.Response response
+                        && holdReplyTo.equals(response.id())) {
+                    heldReply.complete(response);
+                    return;
+                }
+                if (holdEvents.get()
+                        && message instanceof com.dwinovo.numen.mcp.rpc.RpcMessage.Notification n
+                        && SeatMethods.EVENTS_NEW.equals(n.method())) {
+                    heldEvents.add(message);
+                    return;
+                }
+                holder[0].receive(message);
+            });
+            SeatClient created = new SeatClient(main::add, THREADS, message -> {
+                if (message instanceof com.dwinovo.numen.mcp.rpc.RpcMessage.Request req) {
+                    var hook = onRequest;
+                    if (hook != null) {
+                        hook.accept(req, this);
+                        return;
+                    }
+                }
+                server.receive(message);
+            });
+            holder[0] = created;
+            this.client = created;
+        }
+
+        void releaseEvents() {
+            holdEvents.set(false);
+            for (com.dwinovo.numen.mcp.rpc.RpcMessage msg; (msg = heldEvents.poll()) != null; ) {
+                client.receive(msg);
+            }
+        }
+    }
+
+    private LoopHost newHostWithSeat(SeatClient seatClient, String name) {
+        Io io = NumenIo.inline("test");
+        Home home = new Home(dir.resolve(name), io);
+        Home library = new Home(dir.resolve(name + "-lib"), io);
+        LibraryHub localHub = LibraryHub.local(library, Switches.inMemory(), List.of(), Set.of());
+        return new LoopHost(new LoopHost.Parts(HER, OWNER, home, clientMain::add, seatClient, model, SCRIPT_ONLY,
+                () -> false, () -> EventQueue.DEFAULT_LEVEL, bound -> "a test persona",
+                localHub::library, id -> "主人", "test"));
+    }
+
+    private void drainMain() {
+        for (Runnable task; (task = clientMain.poll()) != null; ) {
+            task.run();
+        }
+    }
+
+    @Test
+    void disposingWhilePromptPictureUploadIsInFlightPreventsCacheRevivalAndDispatch() throws Exception {
+        enableImages();
+        var putStarted = new java.util.concurrent.CompletableFuture<com.google.gson.JsonPrimitive>();
+        host.dispose();
+        pipe.disconnect();
+
+        InterceptedSeat intercepted = new InterceptedSeat(seats, OWNER, clientMain);
+        intercepted.onRequest = (req, s) -> {
+            if (SeatMethods.PICTURE_PUT.equals(req.method())) {
+                putStarted.complete(req.id());
+                return;
+            }
+            s.server.receive(req);
+        };
+
+        LoopHost local = newHostWithSeat(intercepted.client, "her-dispose-upload");
+        Opened opened = intercepted.client.open(HER).get(5, TimeUnit.SECONDS);
+        local.attach(opened, Catalog.fromJson(intercepted.client.catalog(HER).get(5, TimeUnit.SECONDS)));
+
+        var sent = local.submitPrompt("延迟上传", List.of(jpeg(4, 4)));
+        var putId = putStarted.get(3, TimeUnit.SECONDS);
+
+        local.dispose();
+        intercepted.client.receive(com.dwinovo.numen.mcp.rpc.RpcMessage.Response.ok(putId, new com.google.gson.JsonObject()));
+
+        long deadline = System.nanoTime() + 3_000_000_000L;
+        while (!sent.isDone() && System.nanoTime() < deadline) {
+            drainMain();
+            Thread.sleep(5);
+        }
+        drainMain();
+
+        assertTrue(sent.isCompletedExceptionally(), "prompt upload completed after dispose must fail");
+        assertEquals(0, local.pictures().size(), "dispose must prevent upload callback from reviving picture cache");
+        assertEquals(0L, local.pictures().totalBytes());
+        assertTrue(local.inbox().entries().isEmpty(), "dispose must prevent prompt delivery");
+    }
+
+    @Test
+    void disposingWhileRestoringPicturesPreventsCacheRevival() throws Exception {
+        enableImages();
+        model.say("记住了");
+        var stored = host.submitPrompt("存一张图", List.of(jpeg(4, 4)));
+        until("stored prompt queued", stored::isDone);
+        until("stored prompt reached server", () -> !world.rows(HER).isEmpty());
+        Opened openedWithPic = pipe.client().open(HER).get(5, TimeUnit.SECONDS);
+        host.dispose();
+        pipe.disconnect();
+
+        var fetchStarted = new java.util.concurrent.CompletableFuture<com.google.gson.JsonPrimitive>();
+        InterceptedSeat intercepted = new InterceptedSeat(seats, OWNER, clientMain);
+        intercepted.onRequest = (req, s) -> {
+            if (SeatMethods.PICTURE_GET.equals(req.method())) {
+                fetchStarted.complete(req.id());
+                return;
+            }
+            s.server.receive(req);
+        };
+
+        LoopHost local = newHostWithSeat(intercepted.client, "her-dispose-restore");
+        var restoring = local.restorePictures(openedWithPic);
+        var getId = fetchStarted.get(3, TimeUnit.SECONDS);
+
+        local.dispose();
+        var pic = jpeg(4, 4);
+        var ok = new com.google.gson.JsonObject();
+        ok.addProperty("media", pic.mediaType());
+        ok.addProperty("data", java.util.Base64.getEncoder().encodeToString(pic.data()));
+        intercepted.client.receive(com.dwinovo.numen.mcp.rpc.RpcMessage.Response.ok(getId, ok));
+        restoring.get(3, TimeUnit.SECONDS);
+        drainMain();
+
+        assertEquals(0, local.pictures().size(), "dispose must prevent picture restore callback from reviving cache");
+        assertEquals(0L, local.pictures().totalBytes());
+    }
+
+    @Test
+    void pushQueueSuccessAckBeforeSeatEventKeepsPromptPictureAndFailureReleasesIt() throws Exception {
+        enableImages();
+        host.dispose();
+        pipe.disconnect();
+
+        var failPush = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var pushAcked = new java.util.concurrent.atomic.AtomicInteger();
+        var pushIds = java.util.concurrent.ConcurrentHashMap.<com.google.gson.JsonPrimitive>newKeySet();
+        InterceptedSeat intercepted = new InterceptedSeat(seats, OWNER, clientMain);
+        intercepted.holdEvents.set(true);
+        intercepted.onRequest = (req, s) -> {
+            if (SeatMethods.QUEUE_PUSH.equals(req.method())) {
+                if (failPush.get()) {
+                    pushAcked.incrementAndGet();
+                    s.client.receive(com.dwinovo.numen.mcp.rpc.RpcMessage.Response.failed(
+                            req.id(), new com.dwinovo.numen.mcp.rpc.RpcError(
+                                    com.dwinovo.numen.mcp.rpc.RpcError.INTERNAL_ERROR, "push failed")));
+                    return;
+                }
+                pushIds.add(req.id());
+            }
+            s.server.receive(req);
+        };
+        intercepted.onFromServer = (msg, s) -> {
+            if (msg instanceof com.dwinovo.numen.mcp.rpc.RpcMessage.Response r && pushIds.remove(r.id())) {
+                pushAcked.incrementAndGet();
+            }
+        };
+
+        LoopHost local = newHostWithSeat(intercepted.client, "her-push-ack");
+        Opened opened = intercepted.client.open(HER).get(5, TimeUnit.SECONDS);
+        local.attach(opened, Catalog.fromJson(intercepted.client.catalog(HER).get(5, TimeUnit.SECONDS)));
+
+        var pic1 = jpeg(4, 4);
+        model.say("收到");
+        var sent1 = local.submitPrompt("先确认不回收", List.of(pic1));
+        long deadline = System.nanoTime() + 3_000_000_000L;
+        while ((!sent1.isDone() || pushAcked.get() < 1) && System.nanoTime() < deadline) {
+            drainMain();
+            local.tick();
+            Thread.sleep(5);
+        }
+        drainMain();
+        String id1 = sent1.get(1, TimeUnit.SECONDS).get(0);
+        assertTrue(local.inbox().entries().isEmpty(), "seat event is still held back");
+
+        // Trigger Halted -> prunePictures() before events/new arrives.
+        local.abort();
+        drainMain();
+        local.tick();
+        drainMain();
+        assertArrayEquals(pic1.data(), local.pictures().get(id1).data(),
+                "pushQueue success ACK before onSeatEvent must not unpin/prune active prompt picture");
+
+        // Release the held seat event so the picture is confirmed into the queue, then abort to prune it.
+        intercepted.releaseEvents();
+        drainMain();
+        assertTrue(local.inbox().entries().stream()
+                .anyMatch(e -> e.pictures().stream().anyMatch(r -> r.id().equals(id1))));
+        local.abort();
+        deadline = System.nanoTime() + 3_000_000_000L;
+        while (local.pictures().get(id1) != null && System.nanoTime() < deadline) {
+            drainMain();
+            local.tick();
+            Thread.sleep(5);
+        }
+        assertNull(local.pictures().get(id1), "picture should be pruned once confirmed and dropped by abort");
+
+        // Now verify failed pushQueue releases the prompt picture and prunes it.
+        failPush.set(true);
+        var pic2 = jpeg(5, 5);
+        var sent2 = local.submitPrompt("发送失败应释放", List.of(pic2));
+        deadline = System.nanoTime() + 3_000_000_000L;
+        while ((!sent2.isDone() || pushAcked.get() < 2) && System.nanoTime() < deadline) {
+            drainMain();
+            local.tick();
+            Thread.sleep(5);
+        }
+        assertTrue(sent2.isCompletedExceptionally(), "the composer must keep the failed draft");
+        assertEquals(0, local.pictures().size(), "failed pushQueue must release and prune prompt picture");
+        assertEquals(0L, local.pictures().totalBytes());
+    }
+
+    @Test
+    void queuedEventConfirmsThePicturePromptEvenIfThePushReplyIsDelayed() throws Exception {
+        enableImages();
+        host.dispose();
+        pipe.disconnect();
+        InterceptedSeat intercepted = new InterceptedSeat(seats, OWNER, clientMain);
+        intercepted.onRequest = (req, s) -> {
+            if (SeatMethods.QUEUE_PUSH.equals(req.method())) s.holdReplyTo = req.id();
+            s.server.receive(req);
+        };
+        host = newHostWithSeat(intercepted.client, "her-event-first");
+        Opened opened = intercepted.client.open(HER).get(5, TimeUnit.SECONDS);
+        host.attach(opened, Catalog.fromJson(intercepted.client.catalog(HER).get(5, TimeUnit.SECONDS)));
+        model.say("收到");
+
+        var picture = jpeg(4, 4);
+        var sent = host.submitPrompt("delayed receipt", List.of(picture));
+        until("event confirms the draft without the reply", () -> intercepted.heldReply.isDone() && sent.isDone());
+        List<String> ids = sent.get(1, TimeUnit.SECONDS);
+        intercepted.client.receive(intercepted.heldReply.join());
+        until("one turn finished", () -> model.asked.size() == 1 && host.status().phase() == null);
+        assertEquals(1, ids.size());
+        assertArrayEquals(picture.data(), model.asked.get(0).pictures().get(ids.get(0)).data());
+        assertTrue(host.inbox().entries().isEmpty());
+    }
+
+    @Test
+    void uploadedPicturesDoNotConfirmTheDraftUntilTheServerAcceptsThePrompt() throws Exception {
+        enableImages();
+        host.dispose();
+        pipe.disconnect();
+        InterceptedSeat intercepted = new InterceptedSeat(seats, OWNER, clientMain);
+        var pushes = new java.util.concurrent.ConcurrentLinkedQueue<com.dwinovo.numen.mcp.rpc.RpcMessage.Request>();
+        intercepted.onRequest = (req, s) -> {
+            if (SeatMethods.QUEUE_PUSH.equals(req.method())) pushes.add(req);
+            else s.server.receive(req);
+        };
+        host = newHostWithSeat(intercepted.client, "her-delayed-push");
+        Opened opened = intercepted.client.open(HER).get(5, TimeUnit.SECONDS);
+        host.attach(opened, Catalog.fromJson(intercepted.client.catalog(HER).get(5, TimeUnit.SECONDS)));
+
+        var sent = host.submitPrompt("still a draft", List.of(jpeg(4, 4), jpeg(5, 5)));
+        until("pictures uploaded and one push sent", () -> !pushes.isEmpty());
+        assertEquals(1, pushes.size());
+        assertFalse(sent.isDone(), "upload alone is not a queue confirmation");
+        assertEquals(2, host.pictures().size());
+
+        var request = pushes.remove();
+        intercepted.client.receive(com.dwinovo.numen.mcp.rpc.RpcMessage.Response.failed(request.id(),
+                new com.dwinovo.numen.mcp.rpc.RpcError(com.dwinovo.numen.mcp.rpc.RpcError.INTERNAL_ERROR, "declined")));
+        until("the rejection reached the composer", sent::isDone);
+        assertTrue(sent.isCompletedExceptionally());
+        assertEquals(0, host.pictures().size());
+        assertTrue(host.inbox().entries().isEmpty());
+        assertTrue(pushes.isEmpty(), "a rejected message must not be submitted again automatically");
+
+        var interrupted = host.submitPrompt("disconnect", List.of(jpeg(4, 4)));
+        until("next push is waiting", () -> !pushes.isEmpty());
+        assertFalse(interrupted.isDone());
+        host.dispose();
+        assertTrue(interrupted.isCompletedExceptionally(), "do not leave the composer waiting after disposal");
+        intercepted.client.close();
+        drainMain();
+        assertEquals(0, host.pictures().size());
+    }
+
+    @Test
+    void policyAppliesToNewRequestsAndPersistsOnlyUsageNumbersAndDay() throws Exception {
+        resetWithPolicy("{\"dailyTokens\": 10}");
+        model.replies.add(new ModelOutcome.Answered(
+                new AssistantTurn("ok", List.of(), null), new Usage(6, 3, 999, 1)));
+        host.submitPrompt("private content");
+        var ledger = dir.resolve("her/model-usage.json");
+        until("first usage persisted", () -> java.nio.file.Files.isRegularFile(ledger));
+        var usage = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(ledger)).getAsJsonObject();
+        assertEquals(Set.of("v", "day", "spent"), usage.keySet());
+        assertEquals(10, usage.get("spent").getAsLong());
+        host.submitPrompt("next message");
+        until("blocked on budget", () -> host.status().hold() == Hold.BLOCKED);
+        assertEquals(1, model.asked.size());
+        resetWithPolicy("{\"dailyTokens\": 10}");
+        host.submitPrompt("still blocked");
+        until("still blocked after reload", () -> host.status().hold() == Hold.BLOCKED);
+        assertTrue(model.asked.isEmpty());
+    }
+
+    @Test
+    void malformedBudgetIsNotTreatedAsUnlimited() throws Exception {
+        resetWithPolicy("{\"dailyTokens\": -1}");
+        host.submitPrompt("no request");
+        until("blocked on malformed policy", () -> host.status().hold() == Hold.BLOCKED);
+        assertTrue(model.asked.isEmpty());
+    }
+
+    @Test
+    void routineProfileOnlyHandlesOrdinaryContinuation() throws Exception {
+        resetWithPolicy("{\"routineProfile\":\"my:cheap\"}");
+        EntryId primary = EntryId.mine("main");
+        host.bind(com.dwinovo.numen.api.mind.Slot.PROVIDER, primary);
+        model.say("received").say("done");
+        host.submitPrompt("calculate");
+        until("primary turn", () -> model.asked.size() == 1 && host.status().phase() == null);
+        host.inbox().accept(new EventQueue.Entry(EventTypes.GOAL_DIRECTIVE,
+                "continue planned work", System.currentTimeMillis(), true));
+        host.tick();
+        until("routine turn", () -> model.asked.size() == 2);
+        assertEquals(List.of(primary, EntryId.mine("cheap")), model.profiles);
+        assertEquals(com.dwinovo.numen.api.agent.llm.ThinkingBudget.CONTINUE, model.asked.get(1).budget());
+    }
+
+    @Test
+    void routineProfileNeverReceivesDirectOwnerPrompts() throws Exception {
+        resetWithPolicy("{\"routineProfile\":\"my:cheap\"}");
+        EntryId primary = EntryId.mine("main");
+        host.bind(com.dwinovo.numen.api.mind.Slot.PROVIDER, primary);
+        model.say("understood");
+        host.submitPrompt("new order");
+        until("direct prompt", () -> !model.asked.isEmpty());
+        assertEquals(List.of(primary), model.profiles);
+        assertEquals(com.dwinovo.numen.api.agent.llm.ThinkingBudget.NORMAL, model.asked.get(0).budget());
+    }
+
+    @Test
+    void successfulProgramReceiptUsesTheRoutineProfile() throws Exception {
+        resetWithPolicy("{\"routineProfile\":\"my:cheap\"}");
+        EntryId primary = EntryId.mine("main");
+        host.bind(com.dwinovo.numen.api.mind.Slot.PROVIDER, primary);
+        model.program("routine", "return 1").say("done");
+        host.submitPrompt("calculate");
+        until("the program reached the body", () -> world.programs.running.size() == 1);
+
+        world.programs.finish(onlyProgram(), new Program.Outcome("{\"success\":true,\"message\":\"done\"}",
+                new ScriptCall.Ending(ScriptCall.Status.OK, null), List.of(), 0, java.util.Map.of()));
+        until("receipt triggers the next call", () -> model.asked.size() == 2);
+        assertEquals(List.of(primary, EntryId.mine("cheap")), model.profiles);
+        assertEquals(com.dwinovo.numen.api.agent.llm.ThinkingBudget.CONTINUE, model.asked.get(1).budget());
+        assertTrue(model.asked.get(1).messages().stream().anyMatch(
+                message -> message instanceof com.dwinovo.numen.api.agent.llm.ConvoState.Msg.Tool result
+                        && result.toolCallId().equals("routine") && result.content().contains("done")));
+    }
+
+    @Test
+    void preflightCountsTheRealPromptAndDoesNotSpendOrAsk() throws Exception {
+        resetWithPolicy("{\"dailyTokens\":1,\"preflight\":true}");
+        host.submitPrompt("请查看东门箱库存");
+        until("blocked by estimated input", () -> host.status().hold() == Hold.FAILED);
+        assertTrue(model.asked.isEmpty());
+        assertTrue(host.modelBudget().estimatedInputTokens() > 1);
+        assertEquals(0, host.modelBudget().dailyUsed());
+        assertTrue(java.nio.file.Files.notExists(dir.resolve("her/model-usage.json")));
+    }
+
+
+    @Test
+    void matchingNoteNamesAppearAfterTheFullIndexWithoutRetrievingBodies() throws Exception {
+        host.notes().write("east-store", "东门箱里有铁锭", "project", "body-stays-private");
+        model.say("first").say("second");
+        host.submitPrompt("你好");
+        until("first turn completed", () -> model.asked.size() == 1 && host.status().phase() == null);
+        host.submitPrompt("请查东门箱的铁锭");
+        until("related names", () -> model.asked.size() == 2);
+        String messages = model.asked.get(1).messages().toString();
+        assertTrue(messages.contains("Possibly related note names"));
+        assertTrue(messages.contains("recall): east-store"));
+        assertFalse(messages.contains("body-stays-private"));
+    }
+
 }

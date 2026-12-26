@@ -310,4 +310,36 @@ class OpenAIResponsesProviderTest {
                 .get(0).getAsJsonObject().get("id").getAsString());
         assertEquals("fc_1", p.assistantToRequestItems(turn).get(2).get("id").getAsString());
     }
+
+    @Test
+    void nestedErrorObjectPreservesCodeAndMessage() {
+        StreamAccumulator acc = events(
+                "{\"type\":\"error\",\"error\":{\"code\":\"server_error\",\"message\":\"Upstream overloaded\"}}");
+        assertEquals("Error Code server_error: Upstream overloaded",
+                assertThrows(LlmStreamException.class, () -> p.finalizeStream(acc)).getMessage());
+    }
+
+    @Test
+    void nonNumericOutputIndexDefaultsSafelyToZero() {
+        StreamAccumulator acc = events(
+                "{\"type\":\"response.output_item.added\",\"output_index\":\"oops\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"arguments\":\"\",\"call_id\":\"call_1\",\"name\":\"mine\"}}",
+                "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":\"oops\",\"delta\":\"{\\\"n\\\":3}\"}",
+                "{\"type\":\"response.completed\",\"response\":{}}");
+        AssistantTurn turn = p.finalizeStream(acc);
+        assertEquals(1, turn.toolCalls().size());
+        assertEquals("mine", turn.toolCalls().get(0).name());
+        assertEquals("{\"n\":3}", turn.toolCalls().get(0).arguments());
+    }
+
+    @Test
+    void nonIntegerAndOverflowOutputIndexDefaultSafelyToZero() {
+        StreamAccumulator acc = events(
+                "{\"type\":\"response.output_item.added\",\"output_index\":1.5,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"arguments\":\"\",\"call_id\":\"call_1\",\"name\":\"mine\"}}",
+                "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":999999999999,\"delta\":\"{\\\"n\\\":4}\"}",
+                "{\"type\":\"response.completed\",\"response\":{}}");
+        AssistantTurn turn = p.finalizeStream(acc);
+        assertEquals(1, turn.toolCalls().size());
+        assertEquals("mine", turn.toolCalls().get(0).name());
+        assertEquals("{\"n\":4}", turn.toolCalls().get(0).arguments());
+    }
 }

@@ -1,5 +1,7 @@
 package com.dwinovo.numen.api.agent.inbox;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
@@ -19,6 +21,9 @@ import java.util.function.Supplier;
  * 任意线程都能调。
  */
 public final class ExternalWait {
+
+    /** 登记期间暂存清理回调,让 {@link #parkOn} 撤销时能回到队列线程摘掉监听。 */
+    private static final ThreadLocal<List<Runnable>> REGISTERING = new ThreadLocal<>();
 
     private ExternalWait() {}
 
@@ -60,6 +65,14 @@ public final class ExternalWait {
         if (queue.hasWaking()) {
             hook[0].run();
         }
+        List<Runnable> cleanups = REGISTERING.get();
+        if (cleanups != null) {
+            synchronized (lock) {
+                if (!closed[0]) {
+                    cleanups.add(() -> queue.removeWakeListener(hook[0]));
+                }
+            }
+        }
         return new Parked(f, () -> {
             synchronized (lock) {
                 closed[0] = true;
@@ -78,12 +91,24 @@ public final class ExternalWait {
         Object lock = new Object();
         boolean[] withdrawn = new boolean[1];
         Parked[] registered = new Parked[1];
+        List<Runnable> cleanups = new ArrayList<>();
         queueThread.execute(() -> {
             synchronized (lock) {
                 if (withdrawn[0]) {
                     return;
                 }
-                Parked parked = register.get();
+                List<Runnable> previous = REGISTERING.get();
+                REGISTERING.set(cleanups);
+                Parked parked;
+                try {
+                    parked = register.get();
+                } finally {
+                    if (previous == null) {
+                        REGISTERING.remove();
+                    } else {
+                        REGISTERING.set(previous);
+                    }
+                }
                 if (parked == null) {
                     f.complete(null);
                     return;
@@ -93,10 +118,25 @@ public final class ExternalWait {
             }
         });
         return new Parked(f, () -> {
+            String claimed;
+            List<Runnable> toRemove = null;
             synchronized (lock) {
                 withdrawn[0] = true;
-                return registered[0] == null ? null : registered[0].cancel().get();
+                if (registered[0] == null) {
+                    claimed = null;
+                } else {
+                    claimed = registered[0].cancel().get();
+                    if (claimed == null && !cleanups.isEmpty()) {
+                        toRemove = List.copyOf(cleanups);
+                    }
+                    cleanups.clear();
+                }
             }
+            if (toRemove != null) {
+                List<Runnable> removals = toRemove;
+                queueThread.execute(() -> removals.forEach(Runnable::run));
+            }
+            return claimed;
         });
     }
 }

@@ -17,7 +17,9 @@ public enum HostileResponse {
     /** 不动:身体不接管,挨打照常报给模型。 */
     NOTHING,
     /** 躲避:往远处跑,跑不掉就地还手。 */
-    FLEE;
+    FLEE,
+    /** 先还手，血量降至 35% 时优先撤离。 */
+    ADAPTIVE;
 
     /** 设置的标识,存档里按它记。 */
     public static final String OPTION = Constants.PLUGIN + ".hostile_mobs";
@@ -32,9 +34,14 @@ public enum HostileResponse {
     /** 给插件那扇门的声明。 */
     public static CompanionOption declaration() {
         return new CompanionOption(OPTION, KEY, "sword",
-                List.of(FIGHT, NOTHING, FLEE).stream()
+                List.of(FIGHT, NOTHING, FLEE, ADAPTIVE).stream()
                         .map(response -> new CompanionOption.Choice(response.id(), KEY + "." + response.id())).toList(),
                 FIGHT.id());
+    }
+
+    boolean retreat(float hp, float max, boolean attempted) {
+        if (attempted) return false;
+        return this == FLEE || (this == ADAPTIVE && hp > 0 && max > 0 && hp <= 0.35f * max);
     }
 
     /** 她这一刻选的。 */

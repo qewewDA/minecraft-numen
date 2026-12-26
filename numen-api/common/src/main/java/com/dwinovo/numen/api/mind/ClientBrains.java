@@ -8,6 +8,7 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
@@ -82,12 +83,27 @@ public final class ClientBrains {
         hosts.put(companion, host);
         changed.accept(companion, host);
         seat.open(companion)
-                .thenCompose(opened -> seat.catalog(companion).thenApply(Catalog::fromJson)
-                        .thenCompose(catalog -> host.restorePictures(opened)
-                                .thenAccept(restored -> main.execute(() -> host.attach(opened, catalog)))))
+                .thenCompose(opened -> {
+                    if (hosts.get(companion) != host) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+                    return seat.catalog(companion).thenApply(Catalog::fromJson)
+                            .thenCompose(catalog -> {
+                                if (hosts.get(companion) != host) {
+                                    return CompletableFuture.completedFuture(null);
+                                }
+                                return host.restorePictures(opened)
+                                        .thenAccept(restored -> main.execute(() -> {
+                                            if (hosts.get(companion) == host) host.attach(opened, catalog);
+                                        }));
+                            });
+                })
                 .whenComplete((done, failed) -> {
                     if (failed != null) {
                         main.execute(() -> {
+                            if (hosts.get(companion) != host) {
+                                return;
+                            }
                             Constants.LOG.warn("[numen-mind] could not sit at the seat of {}: {}", companion,
                                     failed.toString());
                             release(companion);
@@ -114,6 +130,9 @@ public final class ClientBrains {
             return;
         }
         seat.catalog(companion).whenComplete((json, failed) -> main.execute(() -> {
+            if (hosts.get(companion) != host) {
+                return;
+            }
             if (failed != null) {
                 Constants.LOG.warn("[numen-mind] could not read the new catalog of {}: {}", companion, failed.toString());
             } else {

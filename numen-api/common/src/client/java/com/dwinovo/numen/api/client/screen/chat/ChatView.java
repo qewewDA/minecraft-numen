@@ -7,11 +7,13 @@ import com.dwinovo.numen.api.agent.llm.ConvoState;
 import com.dwinovo.numen.api.agent.llm.PictureRef;
 import com.dwinovo.numen.api.agent.llm.QueryMarkup;
 import com.dwinovo.numen.api.agent.llm.Rows;
+import com.dwinovo.numen.api.agent.llm.ToolOutcome;
 import com.dwinovo.numen.api.agent.provider.AssistantTurn;
 import com.dwinovo.numen.api.agent.provider.LlmToolCall;
 import com.dwinovo.numen.api.agent.provider.Picture;
 import com.dwinovo.numen.api.agent.tool.Asking;
 import com.dwinovo.numen.api.agent.tool.NumenTool;
+import com.dwinovo.numen.api.agent.tool.Questions;
 import com.dwinovo.numen.api.agent.tool.TodoTool;
 import com.dwinovo.numen.api.agent.tool.ToolLine;
 import com.dwinovo.numen.api.agent.tool.ToolRegistry;
@@ -26,6 +28,7 @@ import com.dwinovo.numen.api.client.agent.Conversations;
 import com.dwinovo.numen.api.client.agent.KnownSkins;
 import com.dwinovo.numen.api.client.agent.NumenRoster;
 import com.dwinovo.numen.api.client.agent.ToolWords;
+import com.dwinovo.numen.api.client.chat.ChatDisplayMode;
 import com.dwinovo.numen.api.client.chat.ChatDisplayModes;
 import com.dwinovo.numen.api.client.consent.ConsentCards;
 import com.dwinovo.numen.api.client.data.ClientNumenState;
@@ -58,6 +61,7 @@ import net.minecraft.client.resources.language.I18n;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -96,6 +100,7 @@ public final class ChatView implements CenterView {
     /** 她此刻挂着的提问(卡上的键号走它);没有 = null。 */
     private Asking asking;
     private long lastFrameMs;
+    private History history = new History();
 
     /** 对话流的可见区(这一帧画的),缩略图裁在这里。 */
     private int viewX, viewY, viewW, viewH;
@@ -200,6 +205,8 @@ public final class ChatView implements CenterView {
         part.reset();
         frame.forget();
         live.clear();
+        history = new History();
+        callReads.clear();
         lastFrameMs = 0;
         asking = null;
         enlarged = null;
@@ -414,35 +421,96 @@ public final class ChatView implements CenterView {
         f.process.add(p);
     }
 
+    /** 工具回执的静态内容。调用和结果可能分两页到,两者都没变时沿用上次读出的结果。 */
+    record Receipt(Entry entry, LlmToolCall call, String text, boolean failed, List<TodoTool.Item> plan, String answer) {
+        static Receipt of(Entry entry, LlmToolCall call, String text) {
+            var answers = Questions.answersIn(text);
+            String said = answers.isEmpty() ? null : answers.stream().map(Questions.Answer::answer)
+                    .collect(java.util.stream.Collectors.joining(", "));
+            return new Receipt(entry, call, text, ToolOutcome.failed(text),
+                    call == null ? null : PlanChecklist.of(call, text), said);
+        }
+    }
+
+    record UserRead(List<ChatBlock.Heard> heard, List<String> pictures, boolean scheduled, Quote quote, Doc body,
+                    List<ReflexAccount.Told> accounts) {
+        static UserRead of(ConvoState.Msg.User user, ChatDisplayMode mode) {
+            String text = mode.userText(user.content());
+            List<String> pics = user.pictures().stream().map(PictureRef::id).toList();
+            Quote q = Quote.parse(text);
+            Doc body = text.isEmpty() ? (pics.isEmpty() ? null : new Doc(List.of())) : Markdown.parse(q.body());
+            return new UserRead(ChatBlock.heard(user.content()), pics, QueryMarkup.scheduled(user.content()),
+                    q, body, ReflexAccount.in(user.content()));
+        }
+    }
+
+    record Speech(String text, Doc body) {
+        static Speech of(AssistantTurn turn, ChatDisplayMode mode) {
+            String spoken = mode.assistantText(turn.content());
+            return new Speech(spoken, spoken.isBlank() ? null : Markdown.parse(spoken));
+        }
+    }
+
+    /**
+     * 面板的时间线是一份不可变快照。只在换快照或切换显示模式时读历史,按行对象复用翻页、追加前已经读过的部分。
+     * 跑着的调用、许可卡、联系人的名字、在飞的消息都仍然每帧取现状。
+     */
+    static final class History {
+        private List<Entry> source;
+        private ChatDisplayMode mode;
+        final Map<String, Receipt> results = new HashMap<>();
+        private Receipt latestPlan;
+
+        List<TodoTool.Item> plan(UUID her, long since) {
+            return latestPlan == null || !her.equals(latestPlan.entry().companion()) || latestPlan.entry().ts() < since
+                    ? List.of() : latestPlan.plan();
+        }
+        final Map<Entry, UserRead> users = new IdentityHashMap<>();
+        final Map<Entry, Speech> speech = new IdentityHashMap<>();
+        final Map<String, ReflexAccount.Told> told = new HashMap<>();
+
+        History update(List<Entry> entries, ChatDisplayMode display) {
+            if (source == entries && mode == display) return this;
+            History next = new History();
+            next.source = entries;
+            next.mode = display;
+            Map<String, LlmToolCall> calls = new HashMap<>();
+            for (Entry e : entries) {
+                if (e.msg() instanceof ConvoState.Msg.User user && !Rows.isMark(user.content())) {
+                    UserRead row = mode == display ? users.get(e) : null;
+                    if (row == null) row = UserRead.of(user, display);
+                    next.users.put(e, row);
+                    for (var t : row.accounts()) next.told.put(heldKey(e.companion(), t.since()), t);
+                } else if (e.msg() instanceof ConvoState.Msg.Assistant assistant) {
+                    Speech row = mode == display ? speech.get(e) : null;
+                    next.speech.put(e, row == null ? Speech.of(assistant.turn(), display) : row);
+                    for (var call : assistant.turn().toolCalls()) calls.put(call.id(), call);
+                }
+            }
+            for (Entry e : entries) {
+                if (e.msg() instanceof ConvoState.Msg.Tool tool) {
+                    LlmToolCall call = calls.get(tool.toolCallId());
+                    Receipt old = results.get(tool.toolCallId());
+                    Receipt receipt = old != null && old.entry() == e && old.call() == call
+                            ? old : Receipt.of(e, call, tool.content());
+                    next.results.put(tool.toolCallId(), receipt);
+                    if (receipt.plan() != null) next.latestPlan = receipt;
+                }
+            }
+            return next;
+        }
+    }
+
+    /** 资料页和聊天共用已核对回执的计划。切换同伴或新设目标时不可沿用旧清单。 */
+    public List<TodoTool.Item> latestPlan(UUID her, long since) {
+        return history.plan(her, since);
+    }
+
     private Transcript.Model model(Conversation c, long now) {
         Feed f = new Feed();
         List<Transcript.Block> out = f.out;
         List<Entry> source = transcript();
-        Set<String> done = new HashSet<>();
-        Set<String> failed = new HashSet<>();
-        Map<String, String> results = new HashMap<>();
-        Map<String, Long> resultAt = new HashMap<>();
-        for (Entry e : source) {
-            if (e.msg() instanceof ConvoState.Msg.Tool t) {
-                done.add(t.toolCallId());
-                results.put(t.toolCallId(), t.content());
-                resultAt.put(t.toolCallId(), e.ts());
-                // 成败判据的单一真源(展示层不猜字符串)。
-                if (com.dwinovo.numen.api.agent.llm.ToolOutcome.failed(t.content())) failed.add(t.toolCallId());
-            }
-        }
-        // 没有结果、派发器也不再攥着的调用永远等不到结果了(被打断、死了、游戏关掉时还在跑):
-        // 按失败画,不能一直转圈。"还在跑"只问派发器,不从历史长什么样去猜。
-        for (Entry e : source) {
-            if (e.msg() instanceof ConvoState.Msg.Assistant a) {
-                for (LlmToolCall tc : a.turn().toolCalls()) {
-                    if (!done.contains(tc.id()) && !outstanding(e.companion(), tc.id())) {
-                        done.add(tc.id());
-                        failed.add(tc.id());
-                    }
-                }
-            }
-        }
+        history = history.update(source, ChatDisplayModes.current());
         int msgIndex = -1;
         // 前一条记录的时刻:一步思考从它算起,到她这一轮的时刻为止
         long lastTs = 0;
@@ -451,12 +519,7 @@ public final class ChatView implements CenterView {
         for (ConsentCards.Card ask : asks) f.waits.add(new ProcessLine.Wait(ask.arrivedAt(), ask.settledAt()));
         int asked = 0;
         // 她的身体自己做完的事的账,按是哪一次独占认:已经随一条消息交给模型的,和还排着没交的
-        Map<String, ReflexAccount.Told> told = new HashMap<>();
-        for (Entry entry : source) {
-            if (entry.msg() instanceof ConvoState.Msg.User u) {
-                for (ReflexAccount.Told t : accountsIn(u.content())) told.put(heldKey(entry.companion(), t.since()), t);
-            }
-        }
+        Map<String, ReflexAccount.Told> told = new HashMap<>(history.told);
         ClientCompanions.get(solo()).ifPresent(view -> {
             for (var preview : view.status().queuedPreview()) {
                 if (EventTypes.REFLEX.equals(preview.type())) {
@@ -497,18 +560,16 @@ public final class ChatView implements CenterView {
                     continue;
                 }
                 // 联系人的话随这一条进了她的记录(叫醒她的那几句):各画成一块"进来的话"
-                for (ChatBlock.Heard heard : ChatBlock.heard(u.content())) out.add(heardBubble(heard, msgIndex));
-                String shown = ownerText(u.content());   // 只取主人的话,不带注入的内容
-                List<String> pics = u.pictures().stream().map(PictureRef::id).toList();
-                if (shown.isEmpty() && pics.isEmpty()) continue;
-                if (QueryMarkup.scheduled(u.content())) {
+                UserRead row = history.users.get(entry);
+                for (ChatBlock.Heard heard : row.heard()) out.add(heardBubble(heard, msgIndex));
+                if (row.body() == null) continue;
+                if (row.scheduled()) {
                     // 主人定的定时到点说的,不是他此刻开的口
                     out.add(new Transcript.Notice(I18n.get(ModLanguageData.Keys.CHAT_SCHEDULED)));
                 }
-                Quote q = Quote.parse(shown);   // 引用回复:第一行画成气泡顶上的引用条
+                Quote q = row.quote();
                 Transcript.Quote quote = q.quoted() ? new Transcript.Quote(q.who(), q.snippet()) : null;
-                Doc doc = shown.isEmpty() ? new Doc(List.of()) : rich(q.body());
-                out.add(ownBubble(doc, Transcript.Ink.ON_ACCENT, Transcript.Fill.OWN, msgIndex, q.body(), quote, pics));
+                out.add(ownBubble(row.body(), Transcript.Ink.ON_ACCENT, Transcript.Fill.OWN, msgIndex, q.body(), quote, row.pictures()));
             } else if (msg instanceof ConvoState.Msg.Assistant a) {
                 UUID who = entry.companion();
                 // 换了一只:前一只攒着的过程先收口,两只的活不折进同一行
@@ -522,26 +583,27 @@ public final class ChatView implements CenterView {
                 if (reasoned != null && !reasoned.isBlank()) {
                     addStep(f, who, msgIndex - 1, prevTs, ProcessLine.Step.thought(reasoned, prevTs, entry.ts()));
                 }
-                String spoken = ChatDisplayModes.current().assistantText(turn.content());
-                if (!spoken.isBlank()) {
+                Speech spoken = history.speech.get(entry);
+                if (spoken.body() != null) {
                     flushProcess(f, now);   // 开口说话把过程收口
-                    out.add(herBubble(f, who, rich(spoken), msgIndex, spoken));
+                    out.add(herBubble(f, who, spoken.body(), msgIndex, spoken.text()));
                 }
                 for (LlmToolCall tc : turn.toolCalls()) {
                     boolean fresh = out.size() > outBefore;
-                    ProcessLine.Step step = ProcessLine.Step.call(tc, entry.ts(), resultAt.getOrDefault(tc.id(), 0L),
-                            !done.contains(tc.id()), failed.contains(tc.id()), results.get(tc.id()));
+                    Receipt result = history.results.get(tc.id());
+                    // 没有结果时只问派发器。已经被打断的调用不能一直转圈。
+                    boolean running = result == null && outstanding(who, tc.id());
+                    ProcessLine.Step step = ProcessLine.Step.call(tc, entry.ts(), result == null ? 0 : result.entry().ts(),
+                            running, result == null ? !running : result.failed(), result == null ? null : result.text());
                     addStep(f, who, fresh ? msgIndex : msgIndex - 1, fresh ? entry.ts() : prevTs, step);
                     if (read(tc).waitsForOwner()) f.waits.add(ProcessLine.Wait.during(step));
                     // 这次调用写下的计划是她的一条清单消息,画在这次调用之后
-                    List<TodoTool.Item> plan = PlanChecklist.of(tc, results.get(tc.id()));
-                    if (plan != null) checklist(f, who, msgIndex, plan, now);
+                    if (result == null) continue;
+                    if (result.plan() != null) checklist(f, who, msgIndex, result.plan(), now);
                     // 主人答了她的提问:对话流里留一张收成一行的卡,说他答了什么
-                    var answered = com.dwinovo.numen.api.agent.tool.Questions.answersIn(results.get(tc.id()));
-                    if (!answered.isEmpty()) {
+                    if (result.answer() != null) {
                         flushProcess(f, now);
-                        String said = answered.stream().map(x -> x.answer()).collect(java.util.stream.Collectors.joining(", "));
-                        card(f, new ChatCards.Done(tc.id(), said), who, 0L);
+                        card(f, new ChatCards.Done(tc.id(), result.answer()), who, 0L);
                     }
                 }
             } else if (msg instanceof ConvoState.Msg.Tool) {

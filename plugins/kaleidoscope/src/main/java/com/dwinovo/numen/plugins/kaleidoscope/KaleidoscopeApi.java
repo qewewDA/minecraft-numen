@@ -81,10 +81,11 @@ public final class KaleidoscopeApi {
                     && !Dish.idOf(dish.result().getItem()).toLowerCase(Locale.ROOT).contains(needle)) {
                 continue;
             }
-            if (haveOnly && dish.missingFor(call.her(), level) != null) {
+            int[] want = dish.portions(level);
+            if (haveOnly && dish.missingFor(call.her(), want) != null) {
                 continue;
             }
-            recipes.add(dish.row(level));
+            recipes.add(dish.row(want));
         }
         return new Recipes(recipes, List.of(
                 "Quality grading only exists for flex recipes, and it compares the RATIO of the portions, not the "
@@ -121,7 +122,11 @@ public final class KaleidoscopeApi {
     @Note("Read-only. Check a cookware is free before you cook on it.")
     @SeeAlso("kaleidoscope.pot_fill")
     public static PotState pot(ServerCall call, At args) {
-        Cooker cooker = Cooker.at(call.her().serverLevel(), args.cell());
+        ServerLevel level = call.her().serverLevel();
+        if (!level.isLoaded(args.cell())) {
+            throw new ApiError(ErrorKind.NOT_FOUND, "the chunk at " + Cooker.where(args.cell()) + " is not loaded", null);
+        }
+        Cooker cooker = Cooker.at(level, args.cell());
         if (cooker == null) {
             throw new ApiError(ErrorKind.NOT_FOUND, "nothing at " + Cooker.where(args.cell()) + " is a pot or a "
                     + "stockpot (steamers, chopping boards, millstones and spits are not wired up yet)", null);

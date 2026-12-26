@@ -107,4 +107,72 @@ class LanesTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    void forgetDoesNotDropALaneThatReceivesNewWorkBeforeCleanupRuns() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Lanes lanes = new Lanes(pool, errors::add);
+            Io handle = lanes.io("a");
+            CountDownLatch firstRelease = new CountDownLatch(1);
+            CountDownLatch secondStarted = new CountDownLatch(1);
+            CountDownLatch secondRelease = new CountDownLatch(1);
+
+            handle.executor().execute(() -> {
+                try {
+                    firstRelease.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            lanes.forget("a");
+            handle.executor().execute(() -> {
+                secondStarted.countDown();
+                try {
+                    secondRelease.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+
+            firstRelease.countDown();
+            assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+            assertEquals("1 disk lane(s) still writing", lanes.busy());
+            assertFalse(lanes.drain(50, TimeUnit.MILLISECONDS));
+
+            secondRelease.countDown();
+            assertTrue(lanes.drain(5, TimeUnit.SECONDS));
+            assertEquals(null, lanes.busy());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void existingIoHandleAfterForgetReRegistersTheLane() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Lanes lanes = new Lanes(pool, errors::add);
+            Io handle = lanes.io("a");
+            lanes.forget("a");
+
+            CountDownLatch release = new CountDownLatch(1);
+            handle.executor().execute(() -> {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+
+            assertEquals("1 disk lane(s) still writing", lanes.busy());
+            assertFalse(lanes.drain(50, TimeUnit.MILLISECONDS));
+
+            release.countDown();
+            assertTrue(lanes.drain(5, TimeUnit.SECONDS));
+            assertEquals(null, lanes.busy());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
 }

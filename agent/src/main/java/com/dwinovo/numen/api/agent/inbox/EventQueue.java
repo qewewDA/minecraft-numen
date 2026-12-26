@@ -180,8 +180,25 @@ public final class EventQueue {
      * 要么已经不在服务端的队列里(取走时它们随写进记录的行一起交了回去,或没能交成而回来),以服务端为准。
      */
     public void reset(List<Entry> snapshot) {
-        long newest = snapshot.stream().mapToLong(Entry::seq).max().orElse(0L);
-        List<Entry> later = entries.stream().filter(e -> e.seq() > newest).toList();
+        reset(snapshot, -1L);
+    }
+
+    /**
+     * 坐上座位:队列换成服务端此刻的全部条目,并使用服务端队列已知的最大编号 {@code lastSeq}(未知时传负数)。
+     * {@code lastSeq >= 0} 时只保留 {@code seq > max(lastSeq, 快照最大编号)} 的新条目;
+     * 旧端未提供 {@code lastSeq} 且快照为空时直接清空旧条目,避免空快照复活已被消费的条目。
+     */
+    public void reset(List<Entry> snapshot, long lastSeq) {
+        long maxInSnapshot = snapshot.stream().mapToLong(Entry::seq).max().orElse(0L);
+        List<Entry> later;
+        if (lastSeq >= 0) {
+            long watermark = Math.max(lastSeq, maxInSnapshot);
+            later = entries.stream().filter(e -> e.seq() > watermark).toList();
+        } else if (snapshot.isEmpty()) {
+            later = List.of();
+        } else {
+            later = entries.stream().filter(e -> e.seq() > maxInSnapshot).toList();
+        }
         entries.clear();
         snapshot.forEach(e -> entries.add(effective(e)));
         entries.addAll(later);

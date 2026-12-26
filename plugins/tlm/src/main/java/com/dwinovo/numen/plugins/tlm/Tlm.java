@@ -3,6 +3,8 @@ package com.dwinovo.numen.plugins.tlm;
 import com.github.tartaricacid.touhoulittlemaid.client.resource.CustomPackLoader;
 import com.github.tartaricacid.touhoulittlemaid.client.resource.pojo.CustomModelPack;
 import com.github.tartaricacid.touhoulittlemaid.client.resource.pojo.MaidModelInfo;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 
@@ -31,13 +33,16 @@ import java.util.List;
  */
 public final class Tlm {
 
+    private static final Logger LOG = LoggerFactory.getLogger("numen-tlm");
+
     private Tlm() {}
 
     /** 装了哪些模型包。清单按包分组给大模型看,见 {@link MaidCatalog}。 */
     public static List<CustomModelPack<MaidModelInfo>> packs() {
         try {
             return CustomPackLoader.MAID_MODELS.getPackList();
-        } catch (Throwable ignored) {
+        } catch (RuntimeException e) {
+            LOG.warn("Could not read Touhou Little Maid model packs: {}", e.toString());
             return List.of();
         }
     }
@@ -47,7 +52,8 @@ public final class Tlm {
         try {
             CustomPackLoader.MAID_MODELS.getModelIdSet();
             return true;
-        } catch (Throwable ignored) {
+        } catch (RuntimeException e) {
+            LOG.warn("Could not query Touhou Little Maid model loader: {}", e.toString());
             return false;
         }
     }

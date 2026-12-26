@@ -13,6 +13,13 @@ public final class Walking {
 
     private Walking() {}
 
+    /** 搬运和捡拾时只走现成的路。贴近火、岩浆等位置时宁可多绕几步。 */
+    private static final RouteSpec CAREFUL = RouteSpec.defaults().edit().exposurePenalty(6.0).build();
+
+    public static RouteSpec careful() {
+        return CAREFUL;
+    }
+
     /** 走路的规格。 */
     public static RouteSpec spec() {
         return RouteSpec.defaults().edit().changes(true).build();

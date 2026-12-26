@@ -37,6 +37,8 @@ public abstract class Widget {
         return focused;
     }
 
+    public void onFocusGained() {}
+
     public void onFocusLost() {}
 
     public abstract void render(IDrawSurface s, NumenTheme.Colors c,

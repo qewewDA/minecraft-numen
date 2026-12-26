@@ -80,4 +80,20 @@ class TextWrapTest {
             }
         }
     }
+
+    @Test
+    void surrogatePairsAreNeverSplitDuringWrapOrEllipsis() {
+        List<String> wrapped = TextWrap.wrap("a🌲b🌲c", 18, W, 0);
+        assertEquals(List.of("a🌲", "b🌲", "c"), wrapped);
+        List<String> clipped = TextWrap.wrap("a🌲🌲🌲🌲", 24, W, 1);
+        assertEquals(1, clipped.size());
+        assertTrue(clipped.get(0).endsWith("..."));
+        // 验证没有孤立代理字符
+        String only = clipped.get(0);
+        for (int i = 0; i < only.length(); ) {
+            int cp = only.codePointAt(i);
+            assertFalse(cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE);
+            i += Character.charCount(cp);
+        }
+    }
 }

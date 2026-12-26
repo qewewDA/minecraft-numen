@@ -123,4 +123,26 @@ class SelectPanelTest {
     void aTitledPanelIsTallerThanAnUntitledOne() {
         assertTrue(SelectPanel.heightFor(4, true) > SelectPanel.heightFor(4, false));
     }
+
+    @Test
+    void noteClippingNeverSplitsSurrogatePairs() {
+        SelectPanel.Page page = new SelectPanel.Page() {
+            @Override public String title() { return null; }
+            @Override public List<SelectPanel.Row> rows() {
+                return List.of(new SelectPanel.Row("k", "a🌲🌲🌲🌲🌲", null));
+            }
+            @Override public void activate(int index) {}
+        };
+        SelectPanel p = new SelectPanel(page);
+        p.setBounds(0, 0, 48, p.preferredHeight());
+        WidgetTestSupport.FakeSurface s = new WidgetTestSupport.FakeSurface();
+        p.render(s, WidgetTestSupport.C, -10, -10, 0);
+        for (String drawn : s.texts) {
+            for (int i = 0; i < drawn.length(); ) {
+                int cp = drawn.codePointAt(i);
+                assertFalse(cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE, "孤立代理: " + drawn);
+                i += Character.charCount(cp);
+            }
+        }
+    }
 }

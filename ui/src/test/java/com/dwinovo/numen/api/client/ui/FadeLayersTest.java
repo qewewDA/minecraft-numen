@@ -54,4 +54,16 @@ class FadeLayersTest {
         assertEquals(1, v.size());
         assertEquals("b", v.get(0).name());
     }
+
+    @Test
+    void fadedOutInactiveLayersAreRemoved() {
+        FadeLayers layers = new FadeLayers();
+        layers.update("a", 0, false);
+        layers.update("b", 100, false);
+        assertEquals(2, layers.layerCount());
+        layers.update("b", 100 + Ease.T2 + 10, false);
+        assertEquals(1, layers.layerCount());
+        layers.update("c", 1000, true);
+        assertEquals(1, layers.layerCount());
+    }
 }

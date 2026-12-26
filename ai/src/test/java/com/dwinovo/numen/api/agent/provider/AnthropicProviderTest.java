@@ -379,4 +379,167 @@ class AnthropicProviderTest {
         assertEquals("s", turn.extras().get(AnthropicProvider.SIGNATURE_KEY).getAsString());
         assertEquals("look", turn.toolCalls().get(0).name());
     }
+
+    // ---- Bugfix regressions ----
+
+    @Test
+    void multipleThinkingBlocksKeepPairedSignaturesInStreamAndReplay() {
+        AssistantTurn turn = stream(
+                "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"第一\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"段\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"1\"}}",
+                "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"第二段\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig2\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"结论\"}}",
+                "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}",
+                "{\"type\":\"message_stop\"}");
+
+        assertEquals("第一段第二段", turn.reasoning());
+        assertFalse(turn.extras().has(AnthropicProvider.SIGNATURE_KEY));
+        JsonArray pairs = turn.extras().getAsJsonArray(AnthropicProvider.THINKING_BLOCKS_KEY);
+        assertEquals(2, pairs.size());
+        assertEquals("第一段", pairs.get(0).getAsJsonObject().get("thinking").getAsString());
+        assertEquals("sig1", pairs.get(0).getAsJsonObject().get("signature").getAsString());
+        assertEquals("第二段", pairs.get(1).getAsJsonObject().get("thinking").getAsString());
+        assertEquals("sig2", pairs.get(1).getAsJsonObject().get("signature").getAsString());
+
+        JsonArray rebuilt = P.assistantToRequestItems(turn).get(0).getAsJsonArray("content");
+        assertEquals(3, rebuilt.size());
+        assertEquals("第一段", rebuilt.get(0).getAsJsonObject().get("thinking").getAsString());
+        assertEquals("sig1", rebuilt.get(0).getAsJsonObject().get("signature").getAsString());
+        assertEquals("第二段", rebuilt.get(1).getAsJsonObject().get("thinking").getAsString());
+        assertEquals("sig2", rebuilt.get(1).getAsJsonObject().get("signature").getAsString());
+        assertEquals("text", rebuilt.get(2).getAsJsonObject().get("type").getAsString());
+    }
+
+    @Test
+    void fragmentedSingleThinkingBlockIsAssembledOnceAndKeptLocalToItsStream() {
+        StreamAccumulator acc = new StreamAccumulator();
+        JsonObject fragment = j("""
+                {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"推理🌱"}}
+                """);
+        for (int i = 0; i < 4096; i++) P.accumulateChunk(fragment, acc);
+        assertFalse(acc.extraJson.containsKey(AnthropicProvider.THINKING_BLOCKS_KEY));
+        P.accumulateChunk(j("""
+                {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-a"}}
+                """), acc);
+        AssistantTurn other = stream(
+                "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"乙\"}}",
+                "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}",
+                "{\"type\":\"message_stop\"}");
+        assertEquals("乙", other.reasoning());
+        assertEquals(new JsonObject(), other.extras());
+
+        P.accumulateChunk(j("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}"), acc);
+        P.accumulateChunk(j("{\"type\":\"message_stop\"}"), acc);
+        AssistantTurn turn = P.finalizeStream(acc);
+        assertEquals("推理🌱".repeat(4096), turn.reasoning());
+        assertEquals(j("{\"anthropic_thinking_signature\":\"sig-a\"}"), turn.extras());
+    }
+
+    @Test
+    void interleavedThinkingBlocksReplayByIndexWithoutBorrowingAdjacentSignatures() {
+        AssistantTurn turn = stream(
+                "{\"type\":\"content_block_start\",\"index\":9,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"末\",\"signature\":\"a\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"首\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":4,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"无签名\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":9,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"段\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"first\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":9,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"b\"}}",
+                "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}",
+                "{\"type\":\"message_stop\"}");
+        assertEquals("末首无签名段", turn.reasoning());
+        JsonArray pairs = turn.extras().getAsJsonArray(AnthropicProvider.THINKING_BLOCKS_KEY);
+        assertEquals(3, pairs.size());
+        assertEquals("无签名", pairs.get(1).getAsJsonObject().get("thinking").getAsString());
+        assertFalse(pairs.get(1).getAsJsonObject().has("signature"));
+        JsonArray replay = P.assistantToRequestItems(turn).get(0).getAsJsonArray("content");
+        assertEquals(2, replay.size());
+        assertEquals(j("{\"type\":\"thinking\",\"thinking\":\"首\",\"signature\":\"first\"}"), replay.get(0));
+        assertEquals(j("{\"type\":\"thinking\",\"thinking\":\"末段\",\"signature\":\"ab\"}"), replay.get(1));
+    }
+
+    @Test
+    void nonStreamingMultipleThinkingBlocksPreserveOwnSignaturesAndSkipUnsignedOnReplay() {
+        AssistantTurn turn = P.parseResponseBody(j("{\"content\":["
+                + "{\"type\":\"thinking\",\"thinking\":\"未签名\"},"
+                + "{\"type\":\"thinking\",\"thinking\":\"有签名\",\"signature\":\"sig-only-second\"},"
+                + "{\"type\":\"text\",\"text\":\"答\"}]}"));
+
+        assertEquals("未签名有签名", turn.reasoning());
+        assertFalse(turn.extras().has(AnthropicProvider.SIGNATURE_KEY));
+        JsonArray rebuilt = P.assistantToRequestItems(turn).get(0).getAsJsonArray("content");
+        assertEquals(2, rebuilt.size());
+        assertEquals("有签名", rebuilt.get(0).getAsJsonObject().get("thinking").getAsString());
+        assertEquals("sig-only-second", rebuilt.get(0).getAsJsonObject().get("signature").getAsString());
+        assertEquals("答", rebuilt.get(1).getAsJsonObject().get("text").getAsString());
+    }
+
+    @Test
+    void budgetThinkingClampsToModelMaxOutputAndOmitsWhenTooTight() {
+        var table = com.dwinovo.numen.api.agent.catalog.ThinkingTable.parse(
+                true, JsonParser.parseString(EFFORT_AND_BUDGET).getAsJsonArray(), 16_384);
+        ModelSpec capped = new ModelSpec("claude-capped", table, true, false);
+        JsonObject clamped = P.buildRequestBody(capped, null, List.of(), new JsonArray(),
+                new RequestOptions(null, 16_384, com.dwinovo.numen.api.agent.catalog.ThinkingLevel.MEDIUM), null);
+        assertEquals(16_384, clamped.get("max_tokens").getAsInt());
+        assertEquals(8_192, clamped.getAsJsonObject("thinking").get("budget_tokens").getAsInt());
+
+        var tinyTable = com.dwinovo.numen.api.agent.catalog.ThinkingTable.parse(
+                true, JsonParser.parseString(EFFORT_AND_BUDGET).getAsJsonArray(), 1_024);
+        ModelSpec tiny = new ModelSpec("claude-tiny", tinyTable, true, false);
+        JsonObject omitted = P.buildRequestBody(tiny, null, List.of(), new JsonArray(),
+                new RequestOptions(null, 1_024, com.dwinovo.numen.api.agent.catalog.ThinkingLevel.LOW), null);
+        assertFalse(omitted.has("thinking"));
+        assertEquals(1_024, omitted.get("max_tokens").getAsInt());
+    }
+
+    @Test
+    void malformedJsonTypesAndOrphanToolDeltaDoNotCrashOrEmitPhantomCalls() {
+        AssistantTurn turn = stream(
+                "{\"type\":{}}",
+                "{\"type\":\"content_block_start\",\"index\":\"bad\",\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"look\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"a\\\":1}\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":5,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"orphan\\\":true}\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":6,\"delta\":{\"type\":[]}}",
+                "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}",
+                "{\"type\":\"message_stop\"}");
+
+        assertEquals(1, turn.toolCalls().size());
+        assertEquals("look", turn.toolCalls().get(0).name());
+        assertEquals("{\"a\":1}", turn.toolCalls().get(0).arguments());
+
+        JsonObject badExtras = new JsonObject();
+        badExtras.add(AnthropicProvider.SIGNATURE_KEY, new JsonObject());
+        JsonArray rebuilt = P.assistantToRequestItems(new AssistantTurn("hi", List.of(), badExtras, "thought"))
+                .get(0).getAsJsonArray("content");
+        assertEquals(1, rebuilt.size());
+        assertEquals("text", rebuilt.get(0).getAsJsonObject().get("type").getAsString());
+    }
+
+    @Test
+    void nonIntegerAndOverflowIndicesDefaultSafelyToZero() {
+        assertEquals(2, ProviderJson.intField(j("{\"index\":2}"), "index"));
+        assertEquals(3, ProviderJson.intField(j("{\"index\":3.0}"), "index"));
+        assertEquals(4, ProviderJson.intField(j("{\"index\":\" 4 \"}"), "index"));
+        assertEquals(0, ProviderJson.intField(j("{\"index\":1.5}"), "index"));
+        assertEquals(0, ProviderJson.intField(j("{\"index\":999999999999}"), "index"));
+        assertEquals(0, ProviderJson.intField(j("{\"index\":\"999999999999\"}"), "index"));
+        assertEquals(0, ProviderJson.intField(j("{\"index\":\"NaN\"}"), "index"));
+        assertEquals(0, ProviderJson.intField(j("{\"index\":true}"), "index"));
+        assertEquals(7, ProviderJson.intField(j("{\"index\":1.5}"), "index", 7));
+        assertEquals(7, ProviderJson.intField(null, "index", 7));
+
+        AssistantTurn turn = stream(
+                "{\"type\":\"content_block_start\",\"index\":1.5,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"look\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":999999999999,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"x\\\":1}\"}}",
+                "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}",
+                "{\"type\":\"message_stop\"}");
+        assertEquals(1, turn.toolCalls().size());
+        assertEquals("look", turn.toolCalls().get(0).name());
+        assertEquals("{\"x\":1}", turn.toolCalls().get(0).arguments());
+    }
 }

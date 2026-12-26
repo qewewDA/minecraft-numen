@@ -149,6 +149,9 @@ public final class Program {
     /** 开跑。 */
     public void start() {
         confined(() -> {
+            if (done) {
+                return;
+            }
             script = ScriptCall.inline(code, new Recording());
             next = script.begin();
             collect();
@@ -182,6 +185,13 @@ public final class Program {
             String body = awaiting == null ? "" : "; " + awaiting + (stopBody ? " was stopped too" : " keeps running");
             inFlight = null;
             awaiting = null;
+            if (script == null) {
+                done = true;
+                ended.accept(new Outcome(ToolOutcome.failure("The script stopped before it started: " + why + body),
+                        new ScriptCall.Ending(ScriptCall.Status.STOPPED, null),
+                        List.copyOf(calls)));
+                return;
+            }
             end(script.stop(why + body));
         });
     }
@@ -207,6 +217,15 @@ public final class Program {
                 AiLog.LOG.error("[numen-program] {} broke", id, broke);
                 if (!done) {
                     done = true;
+                    inFlight = null;
+                    awaiting = null;
+                    if (script != null) {
+                        try {
+                            script.stop("program failed: " + broke);
+                        } catch (RuntimeException stopFailed) {
+                            AiLog.LOG.warn("[numen-program] {} failed to stop script after error", id, stopFailed);
+                        }
+                    }
                     ended.accept(new Outcome(ToolOutcome.failure("the program could not be run: " + broke),
                             new ScriptCall.Ending(ScriptCall.Status.ERROR, ErrorKind.FAILED.wire()),
                             List.copyOf(calls)));

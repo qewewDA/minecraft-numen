@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 
+import static com.dwinovo.numen.api.db.TestDb.assertFailsWith;
 import static com.dwinovo.numen.api.social.Fixtures.ALICE;
 import static com.dwinovo.numen.api.social.Fixtures.BOB;
 import static com.dwinovo.numen.api.social.Fixtures.CAROL;
@@ -240,6 +241,17 @@ class ChatsTest {
             group(db, "h", BOB, MAID_C);
             Posted spoken = say(db, "g", person(ALICE), "hi");
             assertRefused(Reason.NOT_A_MEMBER, () -> post(db, "h", MAID_C, "x", Addressing.NONE, new MessageRef("g", spoken.message().seq())));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void postRejectsNullTextAndLeavesNoMessageBehind(Engine engine, @TempDir Path dir) throws Exception {
+        try (TestDb db = new TestDb(engine, dir, Social.SCHEMA)) {
+            contacts(db, "d", MAID_A, person(BOB));
+            assertFailsWith(NullPointerException.class, () -> say(db, "d", person(BOB), null));
+            assertEquals(0, db.read(r -> Chats.require(r, "d")).lastSeq());
+            assertEquals("", say(db, "d", person(BOB), "").message().text());
         }
     }
 }

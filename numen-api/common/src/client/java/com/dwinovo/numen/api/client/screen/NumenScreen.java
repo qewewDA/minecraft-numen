@@ -368,6 +368,12 @@ public final class NumenScreen extends Screen {
 
         @Override public String activity(Conversation c, long nowMs) { return activityOf(c, nowMs); }
 
+        @Override public List<com.dwinovo.numen.api.agent.tool.TodoTool.Item> latestPlan(UUID her, long since) {
+            return chatView.latestPlan(her, since);
+        }
+
+        @Override public void jobReply(String reply) { showCommandReply(reply); }
+
         @Override public void tip(String text, int x, int y) {
             NumenScreen.this.tip(java.util.List.of(Component.literal(text)), x, y);
         }
@@ -505,6 +511,7 @@ public final class NumenScreen extends Screen {
         savedInput = c == null ? "" : Conversations.instance().draft(c);
         savedQuote = null;   // 引用是对着原来那个会话里的话,不跟过去
         savedAttachments = java.util.List.of();
+        showCommandReply(null);
         chatView.reset();
         rebuild();
     }
@@ -594,7 +601,7 @@ public final class NumenScreen extends Screen {
     protected void init() {
         // 输入框的真控件挂到本屏上:只注册事件、不进 renderables,画面归 NumenUI。
         // 屏幕作用域——关屏时在 removed() 卸掉。
-        com.dwinovo.numen.api.client.ui.mc.McTextInput.mountVia(this::addWidget, this::setFocused);
+        com.dwinovo.numen.api.client.ui.mc.McTextInput.mountVia(this::addWidget, this::setFocused, this::getFocused);
         // 对话里卡片的输入框(拒绝理由、"其他"回答)接字的这段时间,输入行让出键盘,写完再拿回来
         chatView.onCardTyping(typing -> {
             if (inputBar != null) inputBar.setFocused(composerTakesKeys());
@@ -631,6 +638,7 @@ public final class NumenScreen extends Screen {
             savedQuote = inputBar.quoteState();
             savedAttachments = inputBar.attachments();
         }
+        setFocused(null);
         clearWidgets();
         overlay.clear();
         inputBar = null;
@@ -1122,13 +1130,23 @@ public final class NumenScreen extends Screen {
 
         /** /memory:资料面板翻到她的记忆那一组;空面板没有"她",给不了。 */
         @Override public boolean openPage(com.dwinovo.numen.api.client.command.PageCommand.Page which) {
-            return page.showMemory();
+            return switch (which) {
+                case MEMORY -> page.showMemory();
+                case JOBS -> page.showJobs();
+            };
         }
     }
 
     /** 斜杠命令回给主人的话,画在输入框上方,几秒后自己消失。 */
     private java.util.List<String> cmdReply = java.util.List.of();
     private long cmdReplyUntil;
+
+    /** 只把本地回执放到它所属的私聊输入框上方，切到别的会话时不串话。 */
+    public boolean partnerReply(UUID companion, String reply) {
+        if (room != null || !companion.equals(solo())) return false;
+        showCommandReply(reply);
+        return true;
+    }
 
     private void showCommandReply(String reply) {
         if (reply == null || reply.isBlank()) {
@@ -1246,6 +1264,10 @@ public final class NumenScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (inputBar != null && inputBar.selectingRegion()) {
+            if (keyCode == 256) inputBar.cancelRegion();
+            return true;
+        }
         keyCode = com.dwinovo.numen.api.client.ui.KeyCodes.canonical(keyCode);   // 小键盘回车并成回车
         int k = keyCode;
         ignoreTextInput = false;
@@ -1313,12 +1335,18 @@ public final class NumenScreen extends Screen {
 
     @Override
     public boolean keyReleased(int keyCode, int scanCode, int modifiers) {
+        if (inputBar != null && inputBar.selectingRegion()) {
+            return true;
+        }
         ignoreTextInput = false;
         return super.keyReleased(keyCode, scanCode, modifiers);
     }
 
     @Override
     public boolean charTyped(char ch, int modifiers) {
+        if (inputBar != null && inputBar.selectingRegion()) {
+            return true;
+        }
         if (ignoreTextInput) {
             return false;
         }
@@ -1349,6 +1377,10 @@ public final class NumenScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (inputBar != null && inputBar.selectingRegion()) {
+            inputBar.regionDown(mouseX, mouseY, button);
+            return true;
+        }
         // 崩溃护栏:点击处理出错按"未消费"降级,面板还能继续用
         double vx = virtual(mouseX), vy = virtual(mouseY);
         return com.dwinovo.numen.api.client.ui.SafeUi.click("panel-click",
@@ -1367,6 +1399,11 @@ public final class NumenScreen extends Screen {
         }
         if (setupLive() && !modalOpen()) {   // 配置页开着:整页接点击,滑进来的路上点击不算
             if (button == 0 && summonT.at(System.currentTimeMillis()) > 0.99f) summon.mouseClicked(mouseX, mouseY, button);
+            return true;
+        }
+        if (button == 1 && !modalOpen() && center() == chatView && inputBar != null
+                && inputBar.captureRegion(mouseX, mouseY)) {
+            chatView.cardBlur();
             return true;
         }
         if (button == 0) {
@@ -1407,6 +1444,9 @@ public final class NumenScreen extends Screen {
 
     @Override
     public boolean mouseDragged(double screenX, double screenY, int button, double screenDx, double screenDy) {
+        if (inputBar != null && inputBar.selectingRegion()) {
+            return true;
+        }
         double mx = virtual(screenX), my = virtual(screenY), dx = virtual(screenDx), dy = virtual(screenDy);
         if (settingsLive()) {   // 设置窗口里的滑条、正文拖选
             return settings.mouseDragged(mx, my, dx, dy) || super.mouseDragged(mx, my, button, dx, dy);
@@ -1419,6 +1459,10 @@ public final class NumenScreen extends Screen {
 
     @Override
     public boolean mouseReleased(double screenX, double screenY, int button) {
+        if (inputBar != null && inputBar.selectingRegion()) {
+            inputBar.regionUp(screenX, screenY, button);
+            return true;
+        }
         double mx = virtual(screenX), my = virtual(screenY);
         if (settingsLive()) {
             return settings.mouseReleased(mx, my, button) || super.mouseReleased(mx, my, button);
@@ -1431,6 +1475,9 @@ public final class NumenScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double screenX, double screenY, double sy) {
+        if (inputBar != null && inputBar.selectingRegion()) {
+            return true;
+        }
         double mx = virtual(screenX), my = virtual(screenY);
         // 浮层在场:滚轮归它(多选卡翻行),背景(侧栏名册/设置列表)不响应。
         if (overlayOpen()) {
@@ -1454,6 +1501,10 @@ public final class NumenScreen extends Screen {
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partial) {
+        if (inputBar != null && inputBar.selectingRegion()) {
+            inputBar.renderRegion(g, mouseX, mouseY);
+            return;
+        }
         // 崩溃护栏:面板渲染的任何异常都不许带走游戏——降级成一行红字
         int vx = (int) Math.floor(virtual(mouseX)), vy = (int) Math.floor(virtual(mouseY));
         space.enter(g);   // 面板自己的缩放:之后画的一切都是虚拟单位
@@ -1681,7 +1732,7 @@ public final class NumenScreen extends Screen {
             txt(g, Component.literal(micNotice), textX, dockY, FAIL);
         }
         // 没绑模型/没填 key:她停在 BLOCKED,原因一直挂在输入行上面,绑好了自己消失
-        if (blocked && !compacting) {
+        if (blocked && !compacting && !cmdLive) {
             txt(g, Component.literal(com.dwinovo.numen.api.client.agent.CauseWords.text(lp.status().holdReason())),
                     textX, dockY, FAIL);
         }
@@ -1701,8 +1752,12 @@ public final class NumenScreen extends Screen {
             g.fill(mainX + COMPOSER_PAD_X, by, mainX + COMPOSER_PAD_X + (int) Math.round(bw * p), by + 3, ACCENT);
         } else if (cmdLive) {
             int ly = dockY;
-            for (int i = cmdReply.size() - 1; i >= 0 && ly > top + PILL_ROOM; i--, ly -= 10) {
-                txt(g, Component.literal(cmdReply.get(i)), textX, ly, TXT_MUTED);
+            int wrapWidth = Math.max(1, mainW - COMPOSER_PAD_X * 2 - 6);
+            for (int i = cmdReply.size() - 1; i >= 0 && ly > top + PILL_ROOM; i--) {
+                var lines = font.split(Component.literal(cmdReply.get(i)).withStyle(
+                        style -> style.withColor(TXT_MUTED & 0xffffff)),wrapWidth);
+                for (int k = lines.size() - 1; k >= 0 && ly > top + PILL_ROOM; k--, ly -= 10)
+                    txt(g, lines.get(k), textX, ly, TXT_MUTED);
             }
         }
 
@@ -1747,6 +1802,8 @@ public final class NumenScreen extends Screen {
 
     @Override
     public void removed() {
+        if (inputBar != null) inputBar.cancelRegion();
+        setFocused(null);
         if (room == null && conv != null && inputBar != null) Conversations.instance().setDraft(conv, inputBar.text());
         com.dwinovo.numen.api.client.ui.mc.McTextInput.mountVia(null, null);
         panelLayer.release();

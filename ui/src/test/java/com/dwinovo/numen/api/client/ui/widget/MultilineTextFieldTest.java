@@ -188,4 +188,42 @@ class MultilineTextFieldTest {
         f.render(s, WidgetTestSupport.C, -10, -10, 0);
         assertTrue(!s.texts.contains("写点什么…"), "打了字占位让开");
     }
+
+    @Test
+    void preRenderEditReflowsAgainOnceFirstRenderProvidesMeasure() {
+        MultilineTextField f = new MultilineTextField("aaaaaaaaaaaa", v -> { });
+        f.setBounds(0, 0, 67, 50);
+        f.keyPressed(KeyCodes.DOWN, 0);   // 首渲前触发 reflowIfNeeded(measure == null),dirty 变 false
+        s.reset();
+        f.render(s, WidgetTestSupport.C, -10, -10, 0);
+        assertTrue(s.texts.contains("aaaaaaaaa"), s.texts.toString());
+        assertTrue(s.texts.contains("aaa"), s.texts.toString());
+    }
+
+    @Test
+    void surrogatePairsDeleteMoveAndTruncateWithoutSplitting() {
+        MultilineTextField f = field("a🌲b");
+        f.keyPressed(KeyCodes.LEFT, 0);
+        f.keyPressed(KeyCodes.LEFT, 0);
+        assertEquals(1, f.cursor());
+        f.keyPressed(KeyCodes.RIGHT, 0);
+        assertEquals(3, f.cursor());
+        f.keyPressed(KeyCodes.BACKSPACE, 0);
+        assertEquals("ab", f.value());
+        f.setValue("");
+        f.maxLength(2);
+        clip.set("a🌲");
+        f.keyPressed(KeyCodes.KEY_V, CTRL);
+        assertEquals("a", f.value(), "剩余 1 char 时不得截半个代理对");
+    }
+
+    @Test
+    void emptyCleanedClipboardPasteKeepsSelectionIntact() {
+        MultilineTextField f = field("hello");
+        f.keyPressed(KeyCodes.KEY_A, CTRL);
+        clip.set("\u0001\u0002");
+        f.keyPressed(KeyCodes.KEY_V, CTRL);
+        assertEquals("hello", f.value());
+        assertEquals("hello", f.selectedText());
+    }
 }

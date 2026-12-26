@@ -26,7 +26,8 @@ public final class TextWrap {
             List<String> cut = new ArrayList<>(out.subList(0, maxLines));
             String last = cut.get(maxLines - 1);
             while (!last.isEmpty() && widthFn.applyAsInt(last + "...") > maxWidth) {
-                last = last.substring(0, last.length() - 1);
+                int cp = last.codePointBefore(last.length());
+                last = last.substring(0, last.length() - Character.charCount(cp));
             }
             cut.set(maxLines - 1, last + "...");
             return cut;
@@ -58,21 +59,22 @@ public final class TextWrap {
         int lastSpace = -1;
         int i = 0;
         while (i < text.length()) {
-            char ch = text.charAt(i);
-            if (ch == ' ') lastSpace = i;
-            String candidate = text.substring(lineStart, i + 1);
+            int cp = text.codePointAt(i);
+            int cc = Character.charCount(cp);
+            if (cp == ' ') lastSpace = i;
+            String candidate = text.substring(lineStart, i + cc);
             if (widthFn.applyAsInt(candidate) > maxWidth && i > lineStart) {
                 if (lastSpace > lineStart) {
                     out.add(text.substring(lineStart, lastSpace));
                     lineStart = lastSpace + 1;   // 吃掉断行空格
                 } else {
-                    out.add(text.substring(lineStart, i)); // 无空格:字符级硬断(CJK/长词)
+                    out.add(text.substring(lineStart, i)); // 无空格:按码点硬断(CJK/长词/代理对)
                     lineStart = i;
                 }
                 lastSpace = -1;
                 continue;   // 当前字符归入下一行重新度量
             }
-            i++;
+            i += cc;
         }
         if (lineStart < text.length()) {
             out.add(text.substring(lineStart));

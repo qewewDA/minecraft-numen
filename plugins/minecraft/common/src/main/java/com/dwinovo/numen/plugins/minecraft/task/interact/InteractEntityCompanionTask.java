@@ -68,13 +68,17 @@ public final class InteractEntityCompanionTask extends InReachTask<InteractEntit
      *  in reach of it; otherwise walk up to it first. */
     @Override
     protected boolean reached() {
-        return entity == null || !entity.isAlive()
+        return entity == null || !entity.isAlive() || entity.level() != player.level()
                 || (interaction != null && holdUntil >= 0 && player.level().getGameTime() >= holdUntil)
                 || withinReach();
     }
 
     @Override
     protected TaskState act() {
+        if (entity != null && entity.level() != player.level()) {
+            fail("the target entity is in another dimension", FailureType.TARGET_LOST);
+            return TaskState.FAILED;
+        }
         // Target gone: death is success for a left-click that already landed; otherwise
         // the target slipped away before we could touch it.
         if (entity == null || !entity.isAlive()) {

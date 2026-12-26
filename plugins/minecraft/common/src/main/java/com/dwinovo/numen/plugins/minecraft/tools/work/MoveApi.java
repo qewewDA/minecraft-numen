@@ -1,6 +1,9 @@
 package com.dwinovo.numen.plugins.minecraft.tools.work;
 
 import net.minecraft.util.Mth;
+import com.dwinovo.numen.plugins.minecraft.nav.CaveRoute;
+import com.dwinovo.numen.script.ApiError;
+import com.dwinovo.numen.script.ErrorKind;
 import com.dwinovo.numen.api.NumenApi;
 import com.dwinovo.numen.plugins.minecraft.nav.Walked;
 import com.dwinovo.numen.plugins.minecraft.pathing.api.Travel;
@@ -89,6 +92,15 @@ public final class MoveApi {
     @SeeAlso({"minecraft.fly", "minecraft.glide", "minecraft.move_away", "minecraft.follow", "minecraft.dismount", "numen.stop"})
     public static Job<Walked> walk(ServerCall call, Walk args) {
         return Job.of(new MoveToTaskRecord(call, Arrival.to(args.where(), args.distance().orElse(null)), Travel.WALK));
+    }
+
+    @Fn("Walk or swim on existing paths without digging, bridging or pillaring. Give extra space to nearby hazards.")
+    @Example("minecraft.walk_carefully({x = 120, y = 64, z = -35}, 2)")
+    @Note("Same destination and receipt as minecraft.walk. Doors may still be opened. Dismount first. If no path exists, "
+            + "inspect the site and change the approach. Never switch to digging or building without approval.")
+    @SeeAlso({"minecraft.walk", "minecraft.dismount"})
+    public static Job<Walked> walkCarefully(ServerCall call, Walk args) {
+        return Job.of(MoveToTaskRecord.careful(call, Arrival.to(args.where(), args.distance().orElse(null))));
     }
 
     @Fn("Fly to a place with creative flight and hover there. Only when you may fly (creative); it never uses an elytra.")
@@ -209,4 +221,31 @@ public final class MoveApi {
         Entity target = call.entity(args.entity().get());
         return Job.of(new FollowTaskRecord(call, distance, target.getUUID(), target.getName().getString(), ticks));
     }
+
+    public record Exit(@Doc("A known, same-level waypoint in this dimension, at feet height.") BlockPos exit) {}
+
+    @Fn("Check a loaded horizontal mine passage to an exit before mining. Includes proposed ground torches for dark cells.")
+    @Example("minecraft.cave_route({x=12, y=-20, z=25})")
+    @Note("Read-only. Up to 48 blocks per axis and 64 cardinal steps. Use short waypoints. A blocked, unsafe, "
+            + "different_level or budget result is a reason to stop and inspect. Recheck after every terrain change. "
+            + "This does not test mobs or guarantee the way back after digging.")
+    @Note("lights is a proposed list of Cells. Only if the owner requests lighting, review the ground, permissions and "
+            + "torch supply and use minecraft.plan_build and minecraft.preview_project before a separate fill-only project.")
+    @SeeAlso({"minecraft.walk_carefully", "minecraft.cave_step"})
+    public static CaveRoute.CaveReport caveRoute(ServerCall call, Exit args) {
+        return CaveRoute.inspect(call.her(), args.exit());
+    }
+
+    @Fn("Recheck a horizontal mine escape route and request just its next ground cell without digging or building.")
+    @Example("minecraft.cave_step({x=12, y=-20, z=25})")
+    @Note("Stop on arrival or any problem. The ordinary careful walker chooses the actual motion to this adjacent cell. "
+            + "Check the receipt and inspect again before the next step.")
+    @SeeAlso({"minecraft.cave_route", "minecraft.walk_carefully"})
+    public static Job<Walked> caveStep(ServerCall call, Exit args) {
+        CaveRoute.CaveReport report = caveRoute(call, args);
+        BlockPos next = report.step().orElseThrow(() -> new ApiError(ErrorKind.FAILED,
+                "No cave step requested: " + report.status() + ".", null));
+        return Job.of(MoveToTaskRecord.careful(call, Arrival.to(new Where.Cell(next, null), null)));
+    }
+
 }

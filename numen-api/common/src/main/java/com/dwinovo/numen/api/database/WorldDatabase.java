@@ -49,7 +49,7 @@ public final class WorldDatabase {
 
     /** 已登记的部件:库里有哪些表只由这一张清单决定。数据库之前就有数据的部件带着它们的导入一步,旧数据在 {@code legacy} 指的存档数据与 {@code homes} 指的目录里。 */
     private static List<Schema> schemas(Homes homes, LegacySavedData legacy) {
-        return List.of(StreamBook.schema(new LegacyConversations(legacy, homes.world())),
+        return List.of(StreamBook.schema(new LegacyConversations(legacy, homes.world(), homes)),
                 MemoryBook.SCHEMA, QueueBook.SCHEMA, RosterBook.schema(RosterLegacy.importFrom(legacy)),
                 TimerBook.schema(TimerLegacy.importFrom(legacy)),
                 PermissionBook.schema(PermissionLegacy.importFrom(legacy)), Social.SCHEMA, PeopleBook.SCHEMA);
@@ -108,7 +108,16 @@ public final class WorldDatabase {
         Path nativeDir = homes.server().dir().resolve(NATIVE_DIR);
         try {
             Files.createDirectories(file.getParent());
-            Database database = Database.open(new SqliteBackend(file, nativeDir), schemas(homes, LegacySavedData.of(server)), NumenIo.executor()).join();
+            SqliteBackend backend = new SqliteBackend(file, nativeDir);
+            if (server.isSingleplayer()) {
+                try {
+                    backend.backupBeforeMigration(java.time.LocalDate.now(),
+                            server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).resolve("data"));
+                } catch (IOException | java.sql.SQLException | RuntimeException failure) {
+                    Constants.LOG.warn("[numen-db] could not create the daily database backup before migration", failure);
+                }
+            }
+            Database database = Database.open(backend, schemas(homes, LegacySavedData.of(server)), NumenIo.executor()).join();
             current = new Open(server, database);
         } catch (IOException | CompletionException e) {
             throw new IllegalStateException("Cannot open the world database " + file, e instanceof CompletionException ? e.getCause() : e);

@@ -104,6 +104,20 @@ public final class Outfit {
                 }
             }
         });
+        MinecraftForge.EVENT_BUS.addListener((PlayerEvent.Clone event) -> {
+            if (event.getEntity() instanceof NumenPlayer) {
+                Player original = event.getOriginal();
+                original.reviveCaps();
+                try {
+                    String model = worn(original);
+                    if (model != null) {
+                        event.getEntity().getCapability(SLOT).resolve().ifPresent(slot -> slot.model = model);
+                    }
+                } finally {
+                    original.invalidateCaps();
+                }
+            }
+        });
     }
 
     /** 这具身体穿的模型 id;没穿返回 null。服务端读的是真值,客户端读的是同步来的那份。 */

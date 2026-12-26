@@ -6,7 +6,6 @@ import com.dwinovo.numen.api.network.payload.FragmentPayload;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -26,6 +25,7 @@ public final class UplinkLane {
         t.setDaemon(true);
         return t;
     });
+    private final Object wake = new Object();
     /** 连接换了就加一:换之前交来的、还没发完的包作废。 */
     private final AtomicLong epoch = new AtomicLong();
 
@@ -40,10 +40,13 @@ public final class UplinkLane {
         thread.execute(() -> sendAll(packets, mine));
     }
 
-    /** 连接断了:排着的包作废,桶回满。 */
+    /** 连接断了:排着的包作废,桶回满,立刻叫醒正在等令牌的发送线程。 */
     public void reset() {
-        epoch.incrementAndGet();
-        bucket.refillFully();
+        synchronized (wake) {
+            epoch.incrementAndGet();
+            bucket.refillFully();
+            wake.notifyAll();
+        }
     }
 
     private void sendAll(List<NumenPayload> packets, long mine) {
@@ -52,11 +55,8 @@ public final class UplinkLane {
                 if (epoch.get() != mine) {
                     return;
                 }
-                if (packet instanceof FragmentPayload fragment) {
-                    TimeUnit.NANOSECONDS.sleep(bucket.reserve(fragment.chunk().length));
-                    if (epoch.get() != mine) {
-                        return;
-                    }
+                if (packet instanceof FragmentPayload fragment && !waitForBudget(fragment.chunk().length, mine)) {
+                    return;
                 }
                 send.accept(packet);
             }
@@ -66,5 +66,31 @@ public final class UplinkLane {
             // 一条消息中途发不出去,剩下的片没有用了;后面的消息照常发
             Constants.LOG.error("[numen-net] a message could not be sent to the server and is dropped", failed);
         }
+    }
+
+    /** 按同一把锁检查代次与预约令牌,避免 reset 后旧消息偷走新桶的预算或睡过断连。 */
+    private boolean waitForBudget(int bytes, long mine) throws InterruptedException {
+        long waitNanos;
+        synchronized (wake) {
+            if (epoch.get() != mine) {
+                return false;
+            }
+            waitNanos = bucket.reserve(bytes);
+        }
+        if (waitNanos > 0L) {
+            long start = System.nanoTime();
+            synchronized (wake) {
+                while (epoch.get() == mine) {
+                    long remaining = waitNanos - (System.nanoTime() - start);
+                    if (remaining <= 0L) {
+                        break;
+                    }
+                    long millis = remaining / 1_000_000L;
+                    int nanos = (int) (remaining % 1_000_000L);
+                    wake.wait(millis, nanos);
+                }
+            }
+        }
+        return epoch.get() == mine;
     }
 }

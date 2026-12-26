@@ -2,6 +2,7 @@ package com.dwinovo.numen.api.store;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
@@ -26,12 +27,18 @@ public final class Trees {
                 if (relative.getNameCount() > 0 && !topLevel.test(relative.getName(0).toString())) {
                     continue;
                 }
+                if (relative.getNameCount() > 0 && Files.isSymbolicLink(source)) {
+                    continue;
+                }
                 Path target = to.resolve(relative.toString());
-                if (Files.isDirectory(source)) {
+                if (Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) {
                     Files.createDirectories(target);
-                } else {
-                    Files.createDirectories(target.getParent());
-                    Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+                } else if (!Files.isSymbolicLink(source)) {
+                    Path parent = target.getParent();
+                    if (parent != null) {
+                        Files.createDirectories(parent);
+                    }
+                    Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING, LinkOption.NOFOLLOW_LINKS);
                 }
             }
         } catch (IOException e) {

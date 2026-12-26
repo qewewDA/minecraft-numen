@@ -9,6 +9,7 @@ import com.dwinovo.numen.api.entity.NumenPlayer;
 import com.dwinovo.numen.plugins.minecraft.FailureType;
 import com.dwinovo.numen.plugins.minecraft.act.Interaction;
 import com.dwinovo.numen.plugins.minecraft.nav.NavText;
+import com.dwinovo.numen.plugins.minecraft.place.WorkBlockMemory;
 import com.dwinovo.numen.plugins.minecraft.nav.Terrain;
 import com.dwinovo.numen.plugins.minecraft.task.base.InReachTask;
 import com.dwinovo.numen.plugins.minecraft.task.base.Precondition;
@@ -42,6 +43,7 @@ public final class InteractAtCompanionTask extends InReachTask<InteractAtTaskRec
     // result names it — whether that station is worth a note is hers to decide.
     private net.minecraft.core.BlockPos activatedBlock;
     private String activatedBlockId;
+    private String activatedDimension;
     public InteractAtCompanionTask(NumenPlayer player, InteractAtTaskRecord record) {
         super(player, record);
     }
@@ -75,6 +77,10 @@ public final class InteractAtCompanionTask extends InReachTask<InteractAtTaskRec
             }
             if (button() == Interaction.Button.ATTACK && !Terrain.of(player).clickable(r.aim)) {
                 // 左键点空气或流体:那里没有可点的
+                if (!player.level().isLoaded(r.aim)) {
+                    fail(aimLabel() + " is not loaded", FailureType.TARGET_LOST);
+                    return TaskState.FAILED;
+                }
                 successMsg = "nothing to hit at " + aimLabel() + " (" + NavText.name(player.level().getBlockState(r.aim))
                         + ")";
                 return TaskState.SUCCESS;
@@ -89,7 +95,7 @@ public final class InteractAtCompanionTask extends InReachTask<InteractAtTaskRec
             // A consumable / ender pearl used in the AIR is body-bound (would feed or teleport the
             // fake player) — refuse even when it's just whatever happened to be in hand.
             if (button() == Interaction.Button.USE && hit.getType() == HitResult.Type.MISS) {
-                String reason = InteractAtTaskRecord.bodyBoundReason(player.getMainHandItem().getItem());
+                String reason = airBodyBoundReason(player.getMainHandItem().getItem(), player.getOffhandItem().getItem());
                 if (reason != null) {
                     fail(reason, FailureType.UNKNOWN);
                     return TaskState.FAILED;
@@ -116,8 +122,9 @@ public final class InteractAtCompanionTask extends InReachTask<InteractAtTaskRec
             // A right-click landing on a block activates it (opens a station's GUI,
             // flips a switch, …). Capture what we touched so the receipt can name it:
             // she reads it and decides for herself whether to remember the place.
-            if (button() == Interaction.Button.USE && r.aim != null) {
+            if (button() == Interaction.Button.USE && r.aim != null && player.level().isLoaded(r.aim)) {
                 activatedBlock = r.aim;
+                activatedDimension = player.level().dimension().location().toString();
                 activatedBlockId = BuiltInRegistries.BLOCK
                         .getKey(player.level().getBlockState(activatedBlock).getBlock()).getPath();
             }
@@ -151,6 +158,12 @@ public final class InteractAtCompanionTask extends InReachTask<InteractAtTaskRec
         };
     }
 
+    /** Check both hands for body-bound items before allowing an in-air right-click. */
+    public static String airBodyBoundReason(net.minecraft.world.item.Item mainHand, net.minecraft.world.item.Item offHand) {
+        String reason = InteractAtTaskRecord.bodyBoundReason(mainHand);
+        return reason != null ? reason : InteractAtTaskRecord.bodyBoundReason(offHand);
+    }
+
     private Interaction.Button button() {
         return r.button == MouseButton.LEFT
                 ? Interaction.Button.ATTACK : Interaction.Button.USE;
@@ -182,6 +195,9 @@ public final class InteractAtCompanionTask extends InReachTask<InteractAtTaskRec
      * 之后世界什么样她自己看。
      */
     private String settle() {
+        if (activatedBlock != null && interaction.accepted()) {
+            WorkBlockMemory.used(player, activatedDimension, activatedBlock, activatedBlockId);
+        }
         return com.dwinovo.numen.plugins.minecraft.tools.Clicks.said(interaction);
     }
 
@@ -208,12 +224,14 @@ public final class InteractAtCompanionTask extends InReachTask<InteractAtTaskRec
     @Override
     protected com.dwinovo.numen.plugins.minecraft.tools.Clicks.Clicked value() {
         // 点开的那个工位(与它确切的位置,比瞄的那一格准):她只记得住我们告诉过她的地方
-        java.util.Optional<com.dwinovo.numen.api.sdk.BlockAt> station = activatedBlock == null ? java.util.Optional.empty()
+        boolean accepted = interaction != null && interaction.accepted();
+        java.util.Optional<com.dwinovo.numen.api.sdk.BlockAt> station = !accepted || activatedBlock == null
+                ? java.util.Optional.empty()
                 : java.util.Optional.of(new com.dwinovo.numen.api.sdk.BlockAt(activatedBlockId, activatedBlock));
         return com.dwinovo.numen.plugins.minecraft.tools.Clicks.result(
                 r.button == MouseButton.LEFT ? com.dwinovo.numen.plugins.minecraft.tools.Clicks.Button.LEFT
                         : com.dwinovo.numen.plugins.minecraft.tools.Clicks.Button.RIGHT,
-                r.aim, null, station, interaction != null && interaction.accepted());
+                r.aim, null, station, accepted);
     }
 
     @Override

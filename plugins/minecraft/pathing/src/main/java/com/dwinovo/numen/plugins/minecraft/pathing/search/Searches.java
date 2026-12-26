@@ -145,4 +145,24 @@ public final class Searches {
             return byUrgency != 0 ? byUrgency : Long.compare(order, other.order);
         }
     }
+
+    /** 当前排队与运行中的任务共同占用预算。把空闲工作线程优先留给停下等路的同伴。 */
+    public static boolean prefetch(double aheadTicks) {
+        return prefetch(IN_FLIGHT.get(), POOL_SIZE, aheadTicks);
+    }
+
+    static boolean prefetch(int busy, int workers, double aheadTicks) {
+        return busy < workers - 1 || aheadTicks <= 12;
+    }
+
+    /** 现场预览只占一个有界的同步检查窗口。 */
+    public static int surveyLimit() {
+        return surveyLimit(IN_FLIGHT.get(), POOL_SIZE);
+    }
+
+    static int surveyLimit(int busy, int workers) {
+        if (busy >= workers) return 128;
+        return busy * 2 >= workers ? 256 : 512;
+    }
+
 }

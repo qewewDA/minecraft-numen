@@ -163,12 +163,74 @@ public final class TextField extends Widget {
         if (in == null) return;   // 工厂可以拒绝(不在受支持的屏幕里),那就保持纯内存
         host = in;
         if (numericOnly) host.setNumericOnly(true);   // 先 numeric() 后 add 的调用点
+        host.setVisible(visible);
+        host.setEnabled(enabled);
+        syncHostBounds();
+        syncHostFocus();
+    }
+
+    /** 放弃宿主之前取回草稿,控件被重新加入时可用新屏幕的编辑器继续编辑。 */
+    void detachHost() {
+        if (host == null) return;
+        value.setLength(0);
+        value.append(host.text());
+        cursor = Math.min(host.cursor(), value.length());
+        viewStart = Math.min(viewStart, cursor);
+        if (host.focused()) host.setFocused(false);
+        host.setVisible(false);
+        host.setEnabled(false);
+        host = null;
     }
 
     /** 宿主控件改了文本:原样转给本控件的 onChange。 */
     private void fireChangeWith(String v) {
-        error = null;   // 和 fireChange 一样:用户开始修改即撤下错误标记,宿主模式也不例外
+        error = null;
         if (onChange != null) onChange.accept(v);
+    }
+
+    @Override
+    public void setBounds(int x, int y, int w, int h) {
+        super.setBounds(x, y, w, h);
+        syncHostBounds();
+    }
+
+    @Override
+    public void setVisible(boolean visible) {
+        if (this.visible == visible) return;
+        super.setVisible(visible);
+        if (host != null) host.setVisible(visible);
+        syncHostFocus();
+    }
+
+    @Override
+    public void setEnabled(boolean enabled) {
+        if (this.enabled == enabled) return;
+        super.setEnabled(enabled);
+        if (host != null) host.setEnabled(enabled);
+        syncHostFocus();
+    }
+
+    @Override
+    public void onFocusGained() {
+        syncHostFocus();
+    }
+
+    @Override
+    public void onFocusLost() {
+        syncHostFocus();
+    }
+
+    private void syncHostFocus() {
+        if (host == null) return;
+        boolean activeFocus = isFocused() && visible && enabled;
+        if (host.focused() != activeFocus) host.setFocused(activeFocus);
+    }
+
+    private void syncHostBounds() {
+        if (host == null || maxLines > 1 || w <= 0 || h <= 0) return;
+        int lineHeight = host.lineHeight();
+        host.moveTo(x + pad(), NumenStyle.textTop(y, h),
+                Math.max(1, w - pad() * 2), lineHeight);
     }
 
     public String value() { return host != null ? host.text() : value.toString(); }
@@ -220,6 +282,11 @@ public final class TextField extends Widget {
 
     @Override
     public void render(IDrawSurface s, NumenTheme.Colors c, int mouseX, int mouseY, long nowMs) {
+        if (host != null && maxLines <= 1) {
+            syncHostBounds();
+            syncHostFocus();
+            host.render(s, mouseX, mouseY, nowMs);
+        }
         if (!bare) {
             line.draw(s, c, x, y, w, h, isFocused(), contains(mouseX, mouseY), error != null, nowMs);
         }
@@ -234,18 +301,9 @@ public final class TextField extends Widget {
         int pad = pad();
         int innerW = w - pad * 2;
 
-        if (host != null) {
-            // 焦点是单向的:NumenUI 这边说了算(它先吃到点击),宿主控件跟着走。
-            // 反过来双向同步的话,两份焦点状态迟早对不上。
-            host.setFocused(isFocused());
-        }
         if (maxLines > 1) {
-            renderLines(s, c, nowMs, pad);
+            renderLines(s, c, nowMs, pad, mouseX, mouseY);
             return;
-        }
-        if (host != null) {
-            // 文字画在哪,真控件就摆在哪——输入法候选框跟着它的插入符定位。
-            host.moveTo(x + pad, textY(s), innerW, s.lineHeight());
         }
 
         String raw = value();
@@ -254,7 +312,7 @@ public final class TextField extends Widget {
 
         if (display.isEmpty()) {
             // 空着就给占位,聚焦着也给——打第一个字才让开(Telegram 的"写消息…"一直在)
-            s.drawText(TextClip.fit(s, placeholder, innerW), x + pad, textY(s), c.textMuted(), false);   // 占位也不越出框
+            s.drawText(TextClip.fitWithin(s, placeholder, innerW), x + pad, textY(s), c.textMuted(), false);   // 占位也不越出框
             if (!isFocused()) return;
         }
 
@@ -275,7 +333,7 @@ public final class TextField extends Widget {
      * 多行:行从框底往上排(框往上长时最底下那行不动,上面的行被裁着露出来),光标那行始终露着,
      * 超过 {@link #maxLines} 行时右缘一根滑块。
      */
-    private void renderLines(IDrawSurface s, NumenTheme.Colors c, long nowMs, int pad) {
+    private void renderLines(IDrawSurface s, NumenTheme.Colors c, long nowMs, int pad, int mouseX, int mouseY) {
         measure = s;
         String raw = value();
         int caret = Math.min(cursor(), raw.length());
@@ -294,10 +352,12 @@ public final class TextField extends Widget {
         int caretY = rowTop(caretLine, shown, pitch);
         if (host != null) {
             // 文字画在哪,真控件就摆在哪——输入法候选框跟着它的插入符定位(摆在光标那一行)。
-            host.moveTo(x + pad, caretY + 1, wrapWidth(), s.lineHeight());
+            host.moveTo(x + pad, caretY + 1, Math.max(1, wrapWidth()), s.lineHeight());
+            syncHostFocus();
+            host.render(s, mouseX, mouseY, nowMs);
         }
         if (raw.isEmpty()) {
-            s.drawText(TextClip.fit(s, placeholder, wrapWidth()), x + pad, rowTop(0, shown, pitch) + 1, c.textMuted(), false);
+            s.drawText(TextClip.fitWithin(s, placeholder, Math.max(0, wrapWidth())), x + pad, rowTop(0, shown, pitch) + 1, c.textMuted(), false);
             if (!isFocused()) return;
         }
         s.pushScissor(x, y, w, h);
@@ -310,9 +370,10 @@ public final class TextField extends Widget {
             s.fillRect(x + pad + lay.xOf(caret), caretY - 1, 1, pitch + 2, c.textPrimary());
         }
         s.popScissor();
-        if (n > shown) {
-            int thumbH = Math.max(4, h * shown / n);
-            int thumbY = y + (h - thumbH) * scrollLine / (n - shown);
+        if (n > shown && h > 0) {
+            int thumbH = Math.min(h, Math.max(4, h * shown / n));
+            double ratio = Math.max(0.0, Math.min(1.0, (double) scrollLine / Math.max(1, n - shown)));
+            int thumbY = y + (int) ((h - thumbH) * ratio);
             s.fillRect(x + w - NumenStyle.SCROLLBAR_W, thumbY, NumenStyle.SCROLLBAR_W, thumbH, c.divider());
         }
     }
@@ -368,7 +429,11 @@ public final class TextField extends Widget {
     /** 多行:点哪光标到哪。 */
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
-        if (maxLines <= 1 || button != 0 || !contains(mx, my)) return false;
+        if (button != 0 || !visible || !enabled || !contains(mx, my)) return false;
+        syncHostBounds();
+        if (host != null) host.clicked(mx, my);
+        if (maxLines <= 1) return true;
+        // 原版输入框只有一行，点击通知输入法后，用折行布局恢复多行插入点。
         WrappedText lay = wrap();
         int shown = Math.min(maxLines, lay.lineCount());
         int fromBottom = (int) Math.floor((y + h - ROW_INSET - my) / linePitch());
@@ -381,7 +446,7 @@ public final class TextField extends Widget {
     /** 多行:写满 {@link #maxLines} 行以后滚轮在框里翻。 */
     @Override
     public boolean mouseScrolled(double mx, double my, double delta) {
-        if (maxLines <= 1) return false;
+        if (maxLines <= 1 || !contains(mx, my)) return false;
         int n = wrap().lineCount();
         if (n <= maxLines) return false;
         scrollLine = Math.max(0, Math.min(n - maxLines, scrollLine - (int) Math.signum(delta)));
@@ -436,16 +501,31 @@ public final class TextField extends Widget {
             return;
         }
         int start = caret;
-        while (start > 0 && s.textWidth(display.substring(start - 1, caret)) <= innerW) {
-            start--;
+        while (start > 0) {
+            int prev = prevCharBoundary(display, start);
+            if (s.textWidth(display.substring(prev, caret)) > innerW) break;
+            start = prev;
         }
         if (viewStart < start) viewStart = start;
     }
 
     private static String clipToWidth(IDrawSurface s, String text, int maxW) {
+        if (maxW <= 0) return "";
         int end = 0;
-        while (end < text.length() && s.textWidth(text.substring(0, end + 1)) <= maxW) end++;
+        while (end < text.length()) {
+            int next = nextCharBoundary(text, end);
+            if (s.textWidth(text.substring(0, next)) > maxW) break;
+            end = next;
+        }
         return text.substring(0, end);
+    }
+
+    private static int prevCharBoundary(CharSequence s, int pos) {
+        return pos <= 0 ? 0 : pos - Character.charCount(Character.codePointBefore(s, pos));
+    }
+
+    private static int nextCharBoundary(CharSequence s, int pos) {
+        return pos >= s.length() ? s.length() : pos + Character.charCount(Character.codePointAt(s, pos));
     }
 
     /**
@@ -508,9 +588,11 @@ public final class TextField extends Widget {
                     String clean = numericOnly
                             ? paste.replaceAll("[^0-9]", "")
                             : paste.replaceAll("[\\r\\n]", "");
-                    value.insert(cursor, clean);
-                    cursor += clean.length();
-                    fireChange();
+                    if (!clean.isEmpty()) {
+                        value.insert(cursor, clean);
+                        cursor += clean.length();
+                        fireChange();
+                    }
                 }
                 return true;
             }
@@ -526,24 +608,27 @@ public final class TextField extends Widget {
         switch (keyCode) {
             case KeyCodes.BACKSPACE -> {
                 if (cursor > 0) {
-                    value.deleteCharAt(--cursor);
+                    int prev = prevCharBoundary(value, cursor);
+                    value.delete(prev, cursor);
+                    cursor = prev;
                     fireChange();
                 }
                 return true;
             }
             case KeyCodes.DELETE -> {
                 if (cursor < value.length()) {
-                    value.deleteCharAt(cursor);
+                    int next = nextCharBoundary(value, cursor);
+                    value.delete(cursor, next);
                     fireChange();
                 }
                 return true;
             }
             case KeyCodes.LEFT -> {
-                cursor = Math.max(0, cursor - 1);
+                cursor = prevCharBoundary(value, cursor);
                 return true;
             }
             case KeyCodes.RIGHT -> {
-                cursor = Math.min(value.length(), cursor + 1);
+                cursor = nextCharBoundary(value, cursor);
                 return true;
             }
             case KeyCodes.HOME -> {

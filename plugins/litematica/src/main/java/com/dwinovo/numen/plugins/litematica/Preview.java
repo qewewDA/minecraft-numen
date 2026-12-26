@@ -30,8 +30,8 @@ import java.util.regex.Pattern;
  * (主人以后还能自己加载、改、分享),再从那个文件加载出来作为 placement 摆在格子本来的世界坐标上。只改主人的客户端,不动世界。
  *
  * <p>蓝图由 Litematica 自己的类创建与写盘({@link LitematicaSchematic#createEmptySchematic}、{@code writeToFile}),不自己拼 NBT。
- * 摆出来的 placement 读的是刚写下的文件,所以主人看到的就是文件里的内容,不是内存里另一份。同名的再调一次:同一个文件的旧投影先移走、
- * 文件覆盖、重新加载,幂等。
+ * 摆出来的 placement 读的是刚写下的文件,所以主人看到的就是文件里的内容,不是内存里另一份。同名的再调一次:文件覆盖成功后
+ * 再移走同一个文件的旧投影并重新加载,幂等。
  */
 final class Preview {
 
@@ -40,6 +40,9 @@ final class Preview {
 
     /** 名字就是文件名:不许路径分隔符、冒号这类各系统文件名里不合法的字符。 */
     private static final Pattern NAME = Pattern.compile("[\\p{L}\\p{N} _.()-]+");
+
+    /** 预览蓝图外接盒体积上限,免得隔着很远的两格撑爆内存。 */
+    private static final long MAX_VOLUME = 1_000_000L;
 
     private Preview() {}
 
@@ -68,6 +71,14 @@ final class Preview {
             min = new BlockPos(Math.min(min.getX(), pos.getX()), Math.min(min.getY(), pos.getY()), Math.min(min.getZ(), pos.getZ()));
             max = new BlockPos(Math.max(max.getX(), pos.getX()), Math.max(max.getY(), pos.getY()), Math.max(max.getZ(), pos.getZ()));
         }
+        long dx = (long) max.getX() - min.getX() + 1L;
+        long dy = (long) max.getY() - min.getY() + 1L;
+        long dz = (long) max.getZ() - min.getZ() + 1L;
+        if (dx > MAX_VOLUME || dy > MAX_VOLUME || dz > MAX_VOLUME
+                || dx * dy > MAX_VOLUME || dx * dy * dz > MAX_VOLUME) {
+            throw new ApiError(ErrorKind.BAD_ARGUMENT, "The bounding box is " + dx + "x" + dy + "x" + dz
+                    + ", over the " + MAX_VOLUME + "-block limit for a preview schematic.", null);
+        }
 
         AreaSelection area = new AreaSelection();
         area.setName(name);
@@ -88,11 +99,11 @@ final class Preview {
 
         File dir = new File(DataManager.getSchematicsBaseDirectory(), FOLDER);
         File file = LitematicaSchematic.fileFromDirAndName(dir, name, FileType.LITEMATICA_SCHEMATIC);
-        removeLoaded(file);
         if (!schematic.writeToFile(dir, name, true)) {
             throw new ApiError(ErrorKind.FAILED, "Litematica could not write " + file.getName() + " to " + dir
                     + " (its message is on your owner's screen).", null);
         }
+        removeLoaded(file);
         LitematicaSchematic saved = SchematicHolder.getInstance().getOrLoad(file);
         if (saved == null) {
             throw new ApiError(ErrorKind.FAILED, "Litematica could not read back " + file + " that it just wrote.", null);

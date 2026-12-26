@@ -42,10 +42,14 @@ public final class McDrawSurface implements IDrawSurface {
 
     /** 一个单位占多少物理像素取 {@link VectorTextures#unit()}:Numen 自己的屏幕里是它的缩放,别处是游戏的界面尺寸。 */
     public McDrawSurface(GuiGraphics g, Font font) {
+        this(g, font, VectorTextures.unit(), (float) net.minecraft.client.Minecraft.getInstance().getWindow().getGuiScale());
+    }
+
+    McDrawSurface(GuiGraphics g, Font font, float unit, float gamePx) {
         this.g = g;
         this.font = font;
-        this.unit = VectorTextures.unit();
-        this.gamePx = (float) net.minecraft.client.Minecraft.getInstance().getWindow().getGuiScale();
+        this.unit = unit;
+        this.gamePx = gamePx;
     }
 
     /** 把此刻的位姿交给 {@link #grid};返回此刻归不归整。 */

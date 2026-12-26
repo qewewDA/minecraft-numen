@@ -192,9 +192,9 @@ public class AlterGameTests {
         List<String> violations = new ArrayList<>();
         body.mouse(new Mouse(body) {
             @Override
-            public Strike dig(BlockPos target) {
+            public Strike dig(BlockPos target, com.dwinovo.numen.api.permission.Action.DigPurpose purpose) {
                 Set<BlockPos> supports = Supports.of(body);
-                Strike strike = super.dig(target);
+                Strike strike = super.dig(target, purpose);
                 if (strike instanceof Strike.Broke broke && supports.equals(Set.of(broke.pos()))) {
                     violations.add(t.rel(broke.pos()));
                 }

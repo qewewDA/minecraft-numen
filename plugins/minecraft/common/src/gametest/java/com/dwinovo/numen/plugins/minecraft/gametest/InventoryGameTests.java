@@ -596,6 +596,32 @@ public class InventoryGameTests {
         });
     }
 
+    /** 普通 put 往同一熔炉先放煤、再放料、再添煤：只有放料后有提醒，添煤不重复定。 */
+    @GameTest(template = "floor16", timeoutTicks = 200, batch = "numen_inventory")
+    public static void container_put_books_one_furnace_reminder_when_loaded(GameTestHelper helper) {
+        BlockPos furnace = helper.absolutePos(new BlockPos(5, 2, 7));
+        helper.getLevel().setBlockAndUpdate(furnace, Blocks.FURNACE.defaultBlockState());
+        NumenPlayer companion = spawnAt(helper, "gt_checkback", new BlockPos(3, 2, 7), false);
+        companion.getInventory().add(new ItemStack(Items.COAL, 2));
+        companion.getInventory().add(new ItemStack(Items.RAW_IRON, 1));
+        ToolRun run = lua(companion, "local f = " + xyz(furnace) + "\n" + """
+                minecraft.put(f, "coal", 1)
+                local empty = #numen.tasks().timers
+                minecraft.put(f, "raw_iron")
+                local loaded = #numen.tasks().timers
+                minecraft.put(f, "coal")
+                local pending = numen.tasks().timers
+                for _, timer in ipairs(pending) do numen.stop({id = timer.timer_id}) end
+                return empty .. "/" .. loaded .. "/" .. #pending
+                """);
+        succeedWhen(helper, () -> {
+            helper.assertTrue(run.done(), "the program has not finished");
+            helper.assertTrue(run.ranToTheEnd() && run.receipt().contains("0/1/1"),
+                    "expected one reminder after input and no duplicate after fuel: " + run.receipt());
+            CompanionFactory.despawn(helper.getLevel().getServer(), companion);
+        });
+    }
+
     /**
      * 熔炉的三件事各说各的格:原木当燃料放,进的是燃料格(按 Shift 点的话原木会进原料格去烧木炭);粗铁放进原料格;还没烧出来时取产物
      * 交回空表,不算失败。界面每次都合上。

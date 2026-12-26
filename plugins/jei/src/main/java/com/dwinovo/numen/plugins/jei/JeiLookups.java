@@ -99,7 +99,7 @@ final class JeiLookups {
         IFocus<ItemStack> focus = focus(runtime, role, item);
         Collected collected = new Collected();
         runtime.getRecipeManager().createRecipeCategoryLookup().limitFocus(List.of(focus)).get()
-                .filter(category -> category.getRecipeType() != RecipeTypes.INFORMATION && !isTagPage(category))
+                .filter(category -> !category.getRecipeType().equals(RecipeTypes.INFORMATION) && !isTagPage(category))
                 .forEach(category -> collect(runtime, category, focus, collected));
         return new RecipePage(collected.recipes, collected.omitted == 0 ? Optional.empty() : Optional.of(collected.omitted));
     }
@@ -124,7 +124,14 @@ final class JeiLookups {
         RecipeType<T> type = category.getRecipeType();
         IJeiHelpers helpers = runtime.getJeiHelpers();
         List<String> catalysts = manager.createRecipeCatalystLookup(type).get()
-                .map(catalyst -> describe(helpers, catalyst, true).text()).distinct().toList();
+                .<String>mapMulti((catalyst, out) -> {
+                    try {
+                        out.accept(describe(helpers, catalyst, true).text());
+                    } catch (RuntimeException broken) {
+                        LOG.debug("[numen-jei] a catalyst of {} could not be read, skipped: {}",
+                                type.getUid(), broken.toString());
+                    }
+                }).distinct().toList();
         String categoryName = category.getTitle().getString();
         manager.createRecipeLookup(type).limitFocus(List.of(focus)).get().forEach(recipe -> {
             if (into.recipes.size() >= MAX_RECIPES) {
@@ -146,12 +153,15 @@ final class JeiLookups {
                 .map(typed -> describe(helpers, typed, true)).distinct().toList();
         Entry main = made.stream().filter(Entry::item).findFirst().orElse(made.isEmpty() ? null : made.get(0));
         List<String> also = made.stream().filter(entry -> entry != main).map(Entry::text).toList();
-        List<String> taken = ingredients(slots, RecipeIngredientRole.INPUT)
-                .map(typed -> describe(helpers, typed, false).text()).distinct().toList();
+        // 格位之间是“都需要”，同一格位中是“任选其一”。重复的格位不能去重。
+        List<String> taken = slots.getSlotViews(RecipeIngredientRole.INPUT).stream()
+                .map(slot -> IngredientIds.slot(slot.getAllIngredients()
+                        .map(typed -> describe(helpers, typed, false).text())))
+                .filter(label -> !label.isEmpty()).toList();
         ResourceLocation id = category.getRegistryName(recipe);
         return new Recipe(Optional.ofNullable(id).map(ResourceLocation::toString), category.getRecipeType().getUid().toString(),
                 Optional.of(categoryName), main == null ? "nothing listed" : main.name(), main == null ? 0 : (int) Math.min(main.amount(), Integer.MAX_VALUE),
-                listed(also), listed(taken), catalysts, Optional.empty(), Optional.empty(), Optional.empty());
+                listed(also), listed(taken), listed(catalysts), Optional.empty(), Optional.empty(), Optional.empty());
     }
 
     /**
@@ -185,7 +195,7 @@ final class JeiLookups {
     /**
      * 一项成分在结果里的样子。
      *
-     * @param name   物品是 id(产出、催化剂带命名空间,输入只写路径,同原版来源的写法),流体是流体 id
+     * @param name   物品是 id(产出、催化剂带命名空间,原版输入可省略命名空间),流体是流体 id
      * @param amount 物品是件数,流体是毫桶
      */
     private record Entry(String name, long amount, boolean item, boolean fluid) {
@@ -199,12 +209,12 @@ final class JeiLookups {
         Optional<ItemStack> stack = typed.getItemStack();
         if (stack.isPresent()) {
             ResourceLocation key = BuiltInRegistries.ITEM.getKey(stack.get().getItem());
-            return new Entry(fullId ? key.toString() : key.getPath(), stack.get().getCount(), true, false);
+            return new Entry(IngredientIds.label(key.getNamespace(), key.getPath(), fullId), stack.get().getCount(), true, false);
         }
         IIngredientHelper<V> helper = helpers.getIngredientManager().getIngredientHelper(typed.getType());
         ResourceLocation key = helper.getResourceLocation(typed.getIngredient());
         if (typed.getType().equals(helpers.getPlatformFluidHelper().getFluidIngredientType())) {
-            return new Entry(key.getPath(), NumenJei.host().milliBuckets(typed.getIngredient()), false, true);
+            return new Entry(IngredientIds.label(key.getNamespace(), key.getPath(), false), NumenJei.host().milliBuckets(typed.getIngredient()), false, true);
         }
         // 气体、能量、源质这类各模组自己的成分:只有名字,数量没有通用的读法,不猜
         return new Entry(key + " (" + typed.getType().getIngredientClass().getSimpleName() + ")", 1, false, false);

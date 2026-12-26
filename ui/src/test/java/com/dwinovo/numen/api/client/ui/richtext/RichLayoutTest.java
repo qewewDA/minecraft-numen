@@ -163,4 +163,15 @@ class RichLayoutTest {
         assertEquals("hi_", out.plainText());
         assertEquals(1, out.blocks().size());
     }
+
+    @Test
+    void longMergingRunPreservesExactTextAndWidth() {
+        String text = "中".repeat(2000);
+        Laid l = RichLayout.layout(para(Run.of(text)), 0, M);
+        assertEquals(1, l.rows().size());
+        assertEquals(1, l.rows().get(0).frags().size());
+        Frag f = l.rows().get(0).frags().get(0);
+        assertEquals(text, f.text());
+        assertEquals(text.length() * 6, f.w());
+    }
 }

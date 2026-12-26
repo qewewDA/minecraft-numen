@@ -3,7 +3,11 @@ package com.dwinovo.numen.api.entity;
 import com.dwinovo.numen.api.database.LegacySavedData;
 import com.dwinovo.numen.api.db.Engine;
 import com.dwinovo.numen.api.db.TestDb;
+import com.dwinovo.numen.api.home.Homes;
 import com.dwinovo.numen.api.records.RosterBook;
+import com.dwinovo.numen.api.records.StreamBook;
+import com.dwinovo.numen.api.seat.LegacyConversations;
+import com.dwinovo.numen.api.store.Lanes;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntArrayTag;
@@ -192,6 +196,44 @@ class RosterLegacyTest {
         try (TestDb db = new TestDb(engine, dir, RosterBook.schema(RosterLegacy.importFrom(new LegacySavedData(dir.resolve("nothing")))))) {
             assertTrue(db.read(RosterBook::all).isEmpty());
             assertEquals(java.util.Optional.empty(), db.read(RosterBook::worldId));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void onlyLocalOwnersMatchingWorldChatIsImportedOnce(Engine engine, @TempDir Path dir) throws Exception {
+        Path config = dir.resolve("config/numen");
+        Path world = dir.resolve("world/numen");
+        Path data = dir.resolve("world/data");
+        var roster = oldRoster("matching");
+        roster.getCompound("companions").getCompound(B.toString()).putString("owner", SHARED_WITH.toString());
+        write(data, roster);
+        for (UUID id : new UUID[] { A, B, C }) {
+            Path folder = Files.createDirectories(config.resolve("companions").resolve(id.toString()));
+            Files.writeString(folder.resolve("world"), "matching");
+            Files.writeString(folder.resolve("chat.jsonl"), """
+                    {"role":"user","content":"owner question"}
+                    {"role":"assistant","content":"visible answer","extras":{"reasoning_content":"private"}}
+                    {"role":"tool","content":"obsolete"}
+                    """);
+        }
+        var homes = new Homes(world, config, new Lanes(Runnable::run, error -> { throw error; }), OWNER);
+        LegacySavedData files = new LegacySavedData(data);
+        var importer = new LegacyConversations(files, world, homes);
+        try (var db = new TestDb(engine, dir, StreamBook.schema(importer), RosterBook.schema(RosterLegacy.importFrom(files)))) {
+            assertEquals(CONVERSATION.toString(), db.read(tx -> StreamBook.current(tx, A.toString())).orElseThrow());
+            assertTrue(db.read(tx -> StreamBook.current(tx, B.toString())).isEmpty());
+            var session = db.read(tx -> StreamBook.current(tx, C.toString())).orElseThrow();
+            db.run(importer::apply);
+            db.reopen();
+            assertEquals(1, db.read(tx -> StreamBook.sessions(tx, C.toString())).size());
+            var rows = db.read(tx -> StreamBook.from(tx, session, 0, 10));
+            assertEquals(2, rows.size());
+            assertTrue(rows.get(0).body().contains("owner question"));
+            assertTrue(rows.get(1).body().contains("visible answer"));
+            assertFalse(rows.get(1).body().contains("private"));
+            assertTrue(Files.readString(config.resolve("companions").resolve(C.toString())
+                    .resolve("chat.jsonl")).contains("obsolete"));
         }
     }
 }

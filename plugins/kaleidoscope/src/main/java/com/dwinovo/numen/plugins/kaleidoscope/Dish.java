@@ -147,7 +147,10 @@ public record Dish(ResourceLocation id, Cookware cookware, ItemStack result, Lis
      * @return 能做返回 null;做不了返回第一样缺的东西
      */
     public String missingFor(NumenPlayer cook, ServerLevel level) {
-        int[] want = portions(level);
+        return missingFor(cook, portions(level));
+    }
+
+    String missingFor(NumenPlayer cook, int[] want) {
         if (want == null) {
             return "this world's golden ratio for it cannot be resolved";
         }
@@ -157,8 +160,16 @@ public record Dish(ResourceLocation id, Cookware cookware, ItemStack result, Lis
                 return missing[i] + "x more " + names(ingredients.get(i));
             }
         }
-        if (!carrier.isEmpty() && Pantry.count(cook, carrier) < result.getCount()) {
-            return result.getCount() + "x " + names(carrier) + " to plate it";
+        if (!carrier.isEmpty()) {
+            int need = result.getCount();
+            if (cookware == Cookware.POT) {
+                // 炒锅出锅时只从单个物品栈里一次性扣除全部容器数，拆分堆叠不能合并使用。
+                if (Pantry.find(cook, s -> carrier.test(s) && s.getCount() >= need).isEmpty()) {
+                    return need + "x " + names(carrier) + (need > 1 ? " in a single stack" : "") + " to plate it";
+                }
+            } else if (Pantry.count(cook, carrier) < need) {
+                return need + "x " + names(carrier) + " to plate it";
+            }
         }
         if (cookware == Cookware.POT) {
             if (Pantry.count(cook, s -> s.is(TagMod.OIL)) == 0) {
@@ -214,8 +225,11 @@ public record Dish(ResourceLocation id, Cookware cookware, ItemStack result, Lis
 
     /** {@code kaleidoscope.pot_recipes} 的一项。 */
     public KaleidoscopeApi.Recipe row(ServerLevel level) {
+        return row(portions(level));
+    }
+
+    KaleidoscopeApi.Recipe row(int[] want) {
         List<String> needs = new ArrayList<>();
-        int[] want = portions(level);
         for (int i = 0; i < ingredients.size(); i++) {
             needs.add(names(ingredients.get(i)) + " x" + (want == null ? 1 : want[i]));
         }

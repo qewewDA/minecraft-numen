@@ -111,6 +111,19 @@ public abstract class LoopHarness {
 
     public final class FakeModel implements ModelPort {
         public Cause unavailable;
+        public java.util.function.LongFunction<Cause> spending = used -> null;
+        public java.util.function.Function<ModelRequest, Cause> estimate = request -> null;
+
+        @Override
+        public Cause preflight(long used, ModelRequest request) {
+            return estimate.apply(request);
+        }
+
+        @Override
+        public Cause spendingLimit(long runTokens) {
+            return spending.apply(runTokens);
+        }
+
         public int turnRequests;
         /** 非空时每次调用当场就用这句话答完,回调同步回到内核里——模拟回得比调用栈退得还快的端口。 */
         public String replyAtOnce;

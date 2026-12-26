@@ -78,6 +78,7 @@ public final class ProfileFormPanel {
         public String reserveTokens = "";
         /** 整理时原文保留的近段预算(tokens);空 = 缺省。 */
         public String keepRecentTokens = "";
+        public int tokenSaver = ConnectionProfile.DEFAULT_TOKEN_SAVER;
         private String protocol = "";
         private com.google.gson.JsonObject compat;
 
@@ -89,6 +90,7 @@ public final class ProfileFormPanel {
             d.apiKey = nz(p.apiKey());
             d.baseUrl = nz(p.baseUrl());
             d.thinking = p.thinking();
+            d.tokenSaver = p.tokenSaver();
             d.ctx = p.ctx() > 0 ? String.valueOf(p.ctx()) : "";
             d.proxy = nz(p.proxy());
             d.protocol = nz(p.protocol());
@@ -103,7 +105,7 @@ public final class ProfileFormPanel {
         public ConnectionProfile toProfile() {
             return new ConnectionProfile(provider, protocol, model, apiKey, baseUrl, proxy, thinking,
                     parseCount(ctx), parseTemperature(temperature), parseCount(maxTokens), compat,
-                    parseCount(reserveTokens), parseCount(keepRecentTokens));
+                    parseCount(reserveTokens), parseCount(keepRecentTokens), tokenSaver);
         }
 
         /** 个数输入:空/非数字/非正数一律 0(= 没填)。 */
@@ -270,7 +272,7 @@ public final class ProfileFormPanel {
             ThinkingPlan plan = preview.plan();
             ry = label(x, ry, ModLanguageData.Keys.GUI_PROVIDERS_THINKING);
             StepDots thinking = ui.add(new StepDots(
-                    plan.steps().stream().map(s -> new StepDots.Step(ThinkingWords.label(s), ThinkingWords.note(s.wire()))).toList(),
+                    plan.steps().stream().map(s -> new StepDots.Step(ThinkingWords.label(s), ThinkingWords.note(s))).toList(),
                     plan.steps().indexOf(plan.stepFor(draft.thinking)),
                     i -> draft.thinking = plan.steps().get(i).level()));
             thinking.setBounds(x, ry, w, NumenStyle.CONTROL_H);
@@ -320,6 +322,15 @@ public final class ProfileFormPanel {
         TextField maxOut = ui.add(new TextField(draft.maxTokens, v -> draft.maxTokens = v).numeric()
                 .placeholder(t(ModLanguageData.Keys.GUI_PROVIDERS_DEFAULT_HINT)));
         maxOut.setBounds(x + half + 8, ry, half, NumenStyle.CONTROL_H);
+        ry += NumenStyle.ROW_PITCH;
+
+        ry = label(x, ry, ModLanguageData.Keys.GUI_PROVIDERS_SAVER);
+        StepDots saver = ui.add(new StepDots(List.of(
+                new StepDots.Step(t(ModLanguageData.Keys.GUI_PROVIDERS_THINKING_OFF), t(ModLanguageData.Keys.GUI_PROVIDERS_SAVER_OFF_NOTE)),
+                new StepDots.Step(t(ModLanguageData.Keys.GUI_PROVIDERS_SAVER_BALANCED), t(ModLanguageData.Keys.GUI_PROVIDERS_SAVER_BALANCED_NOTE)),
+                new StepDots.Step(t(ModLanguageData.Keys.GUI_PROVIDERS_SAVER_AGGRESSIVE), t(ModLanguageData.Keys.GUI_PROVIDERS_SAVER_AGGRESSIVE_NOTE))),
+                draft.tokenSaver, i -> draft.tokenSaver = i));
+        saver.setBounds(x, ry, w, NumenStyle.CONTROL_H);
         ry += NumenStyle.ROW_PITCH;
 
         // 整理记忆的两个数:上下文超过 窗口 − 预留 就整理,整理时近段保留多少原文;不填用缺省
@@ -502,7 +513,7 @@ public final class ProfileFormPanel {
         return api == null ? 0 : api.ordinal();
     }
 
-    /** 厂家变了:型号换成该厂家第一个能调工具的,思考回自动,地址与厂家专属的覆盖项清空回目录缺省。 */
+    /** 厂家变了:型号换成该厂家第一个能调工具的,可控的型号优先用自适应,地址与厂家专属的覆盖项清空回目录缺省。 */
     private void adaptToVendor(String vendorId) {
         draft.provider = vendorId;
         draft.apiKey = keyOf.apply(vendorId);
@@ -510,7 +521,7 @@ public final class ProfileFormPanel {
         draft.compat = null;
         ClientLibraries.Vendor vendor = vendor(vendorId);
         draft.model = vendor == null ? "" : vendor.defaultModel();
-        draft.thinking = ThinkingLevel.AUTO;
+        draft.thinking = ThinkingLevel.ADAPTIVE;
         draft.baseUrl = "";
     }
 
@@ -626,7 +637,7 @@ public final class ProfileFormPanel {
         }, free, item -> {
             if (item.id().equals(draft.model)) return;
             draft.model = item.id();
-            draft.thinking = ThinkingLevel.AUTO;   // 各型号的档位不一样
+            draft.thinking = ThinkingLevel.ADAPTIVE;   // 没有可调档位时,计划自然退到自动
             relayout();
         });
     }

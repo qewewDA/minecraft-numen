@@ -142,4 +142,30 @@ class NotificationWidgetsTest {
         assertFalse(fx.root.hasOverlay());
         assertEquals(0, fx.confirmed.get(), "ESC=取消,不执行动作");
     }
+
+    @Test
+    void confirmDialogIsOpenTracksItsOwnStateNotOtherOverlays() {
+        Fixture fx = new Fixture();
+        assertTrue(fx.dialog.isOpen());
+        Dropdown other = new Dropdown(java.util.List.of("a"), 0, i -> {});
+        fx.root.openOverlay(other);
+        assertFalse(fx.dialog.isOpen(), "被其他浮层顶掉后自己的 isOpen 应为 false");
+        assertTrue(fx.root.hasOverlay());
+    }
+
+    @Test
+    void inlineAlertRewrapsWhenWidthChanges() {
+        InlineAlert alert = new InlineAlert();
+        alert.show(InlineAlert.Severity.INFO, "abcdef ghijkl");
+        alert.setBounds(0, 0, 200, 30);
+        WidgetTestSupport.FakeSurface s = new WidgetTestSupport.FakeSurface();
+        alert.render(s, WidgetTestSupport.C, 0, 0, 0);
+        s.reset();
+        alert.render(s, WidgetTestSupport.C, 0, 0, 500);
+        assertEquals(1, s.texts.size());
+        alert.setBounds(0, 0, 60, 30);
+        s.reset();
+        alert.render(s, WidgetTestSupport.C, 0, 0, 550);
+        assertEquals(2, s.texts.size());
+    }
 }
